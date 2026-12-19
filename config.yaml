@@ -1,0 +1,108 @@
+# Tokyo Snow Watch Configuration
+project_name: "Tokyo Snow Watch (GFS + JMA MSM)"
+
+# Geographic configuration
+map_region:
+  # Wide Kanto view to clearly see approaching lows (南岸低気圧) and 850/925T cold air advection
+  lat_min: 33.5
+  lat_max: 38.0
+  lon_min: 136.5
+  lon_max: 142.5
+
+tokyo_point:
+  name: "Tokyo (Otemachi)"
+  lat: 35.69
+  lon: 139.75
+
+# Target mesh bounding boxes for snowfall detection
+tokyo_mesh:
+  central_23wards:
+    label: "東京23区メッシュ"
+    lat_min: 35.53
+    lat_max: 35.82
+    lon_min: 139.56
+    lon_max: 139.92
+  tokyo_all:
+    label: "東京都全域（多摩含む）"
+    lat_min: 35.50
+    lat_max: 35.90
+    lon_min: 138.95
+    lon_max: 139.95
+
+# Forecast window & step
+forecast:
+  horizon_hours: 48
+  step_hours: 3
+  models:
+    - gfs
+    - msm
+
+# Data source settings
+sources:
+  gfs:
+    aws_base_url: "https://noaa-gfs-bdp-pds.s3.amazonaws.com"
+    nomads_base_url: "https://nomads.ncep.noaa.gov/pub/data/nccf/com/gfs/prod"
+    # Cycles in UTC (00, 06, 12, 18)
+    lookback_cycles: 4
+    timeout_sec: 30
+  msm:
+    rish_base_url: "http://database.rish.kyoto-u.ac.jp/arch/jmadata/data/gpv/original"
+    # Cycles in UTC every 3 hours; 00Z and 12Z reach FH78, others reach FH39
+    lookback_cycles: 6
+    splice_to_48h: true
+    timeout_sec: 45
+
+# Tiered Snowfall Detection Thresholds (Kanto/Tokyo meteorological standard)
+snow_detection:
+  # Minimum hourly precipitation rate (mm/h) to consider precipitation active
+  precip_watch_mmh: 0.2
+  precip_snow_mmh: 0.3
+  precip_heavy_mmh: 1.5
+
+  # Level 1 (WATCH: みぞれ・降雪の可能性): precip >= precip_watch_mmh AND (t850 <= watch_t850 OR t925 <= watch_t925)
+  watch_t850_c: -3.0
+  watch_t925_c: 0.5
+
+  # Level 2 (SNOW: 降雪予想): precip >= precip_snow_mmh AND (
+  #   (t850 <= snow_t850 AND t925 <= snow_t925) OR
+  #   (t850 <= snow_cold_t850 AND t925 <= watch_t925)
+  # )
+  snow_t850_c: -3.0
+  snow_t925_c: 0.0
+  snow_cold_t850_c: -4.5
+
+  # Level 3 (HEAVY_SNOW: 大雪警戒): precip >= precip_heavy_mmh AND (
+  #   t850 <= heavy_t850 OR (t850 <= snow_cold_t850 AND t925 <= heavy_t925)
+  # )
+  heavy_t850_c: -6.0
+  heavy_t925_c: -1.5
+
+  # Minimum alert level that triggers external notifications (1=WATCH, 2=SNOW, 3=HEAVY_SNOW)
+  notify_min_level: 1
+
+# Plotting appearance
+plotting:
+  dpi: 130
+  figsize: [10.0, 8.2]
+  generate_gif: true
+  gif_fps: 2
+  # Isotherm contour levels (°C)
+  t850_levels: [-18, -15, -12, -9, -6, -3, 0, 3, 6, 9, 12, 15]
+  t925_levels: [-12, -9, -6, -3, -1.5, 0, 3, 6, 9, 12, 15]
+
+# Paths (relative to project root)
+paths:
+  data_dir: "data"
+  output_dir: "output"
+  state_file: "data/state.json"
+  alerts_log: "data/alerts.jsonl"
+
+# Notifications (can also be overridden via SNOW_WATCH_WEBHOOK_URL env var)
+notifications:
+  webhook_url: ""
+  webhook_format: "auto" # auto | slack | discord | json
+  notify_on_clear: true
+
+# Polling daemon settings
+daemon:
+  poll_interval_minutes: 15

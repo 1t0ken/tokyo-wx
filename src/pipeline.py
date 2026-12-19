@@ -1,0 +1,261 @@
+"""End-to-end pipeline orchestrating GFS/MSM cycle tracking, detection, plotting, and alerting."""
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+from .detector import compute_cross_model_consensus, evaluate_slice
+from .fetchers import (
+    fetch_gfs_slices,
+    fetch_msm_slices,
+    find_latest_gfs_cycle,
+    find_latest_msm_cycle,
+)
+from .models import GridSlice, ModelSummary
+from .notifier import dispatch_alert
+from .plotter import (
+    create_animation_gif,
+    render_comparison_meteogram,
+    render_model_meteogram,
+    render_weather_map,
+)
+from .state import StateStore
+
+logger = logging.getLogger(__name__)
+
+
+def _rel_output_path(path: Path | None, output_dir: Path) -> str | None:
+    if path is None:
+        return None
+    try:
+        return str(path.resolve().relative_to(output_dir.resolve()))
+    except ValueError:
+        return str(path)
+
+
+def _process_model(
+    model_name: str,
+    cfg: dict[str, Any],
+    state: StateStore,
+    force: bool = False,
+    use_cache: bool = True,
+) -> tuple[ModelSummary | None, dict[str, Any]]:
+    """Check latest cycle for a single model; fetch, detect, and plot if updated."""
+    output_dir = Path(cfg["paths"]["output_dir"])
+    last_cycle_id = state.get_last_cycle_id(model_name)
+
+    splice_cycle: datetime | None = None
+    if model_name == "gfs":
+        latest_cycle = find_latest_gfs_cycle(cfg)
+    elif model_name == "msm":
+        latest_cycle, splice_cycle = find_latest_msm_cycle(cfg)
+    else:
+        raise ValueError(f"Unknown model: {model_name}")
+
+    cycle_id = latest_cycle.strftime("%Y%m%d_%H%MZ")
+    summary_exists = (output_dir / model_name / "latest" / "summary.json").exists()
+    if not force and last_cycle_id == cycle_id and summary_exists:
+        logger.info("[%s] No new cycle (still %s). Skipping.", model_name.upper(), cycle_id)
+        return None, {
+            "model": model_name,
+            "updated": False,
+            "cycle_id": cycle_id,
+            "transition": "UNCHANGED",
+        }
+
+    logger.info("[%s] Processing cycle %s (previous: %s)", model_name.upper(), cycle_id, last_cycle_id)
+    if model_name == "gfs":
+        slices: list[GridSlice] = fetch_gfs_slices(latest_cycle, cfg, use_cache=use_cache)
+    else:
+        slices = fetch_msm_slices(latest_cycle, cfg, splice_cycle_utc=splice_cycle, use_cache=use_cache)
+
+    fetched_at = datetime.now(timezone.utc)
+    model_out_dir = output_dir / model_name / cycle_id
+    model_out_dir.mkdir(parents=True, exist_ok=True)
+    latest_dir = output_dir / model_name / "latest"
+    latest_dir.mkdir(parents=True, exist_ok=True)
+
+    evaluations = []
+    frame_paths: list[Path] = []
+    for slc in slices:
+        ev = evaluate_slice(slc, cfg)
+        fname = f"{model_name}_{cycle_id}_f{slc.lead_hours:03d}.png"
+        img_path = model_out_dir / fname
+        render_weather_map(slc, ev, cfg, img_path)
+        ev.map_image = _rel_output_path(img_path, output_dir)
+        evaluations.append(ev)
+        frame_paths.append(img_path)
+
+    gif_rel: str | None = None
+    if cfg.get("plotting", {}).get("generate_gif", True) and frame_paths:
+        gif_path = latest_dir / f"{model_name}_48h.gif"
+        create_animation_gif(
+            frame_paths,
+            gif_path,
+            fps=int(cfg["plotting"].get("gif_fps", 2)),
+        )
+        gif_rel = _rel_output_path(gif_path, output_dir)
+
+    summary = ModelSummary(
+        model=model_name,
+        cycle_utc=latest_cycle,
+        fetched_at_utc=fetched_at,
+        steps=evaluations,
+        gif_path=gif_rel,
+    )
+
+    meteo_path = latest_dir / f"{model_name}_meteogram.png"
+    render_model_meteogram(summary, cfg, meteo_path)
+    summary.meteogram_path = _rel_output_path(meteo_path, output_dir)
+
+    # Save per-model summary JSON
+    summary_json_path = latest_dir / "summary.json"
+    with summary_json_path.open("w", encoding="utf-8") as f:
+        json.dump(summary.to_dict(), f, ensure_ascii=False, indent=2)
+
+    transition_info = state.record_run(summary)
+    alert_record = dispatch_alert(summary, transition_info, cfg)
+
+    return summary, {
+        "model": model_name,
+        "updated": True,
+        "cycle_id": cycle_id,
+        "transition": transition_info["transition"],
+        "peak_wards_level": int(summary.peak_wards_level),
+        "peak_wards_ja": summary.peak_wards_level.label_ja,
+        "peak_all_tokyo_level": int(summary.peak_all_tokyo_level),
+        "peak_all_tokyo_ja": summary.peak_all_tokyo_level.label_ja,
+        "alert": alert_record,
+    }
+
+
+def _load_existing_summaries(output_dir: Path, models: list[str]) -> dict[str, dict[str, Any]]:
+    loaded: dict[str, dict[str, Any]] = {}
+    for m in models:
+        p = output_dir / m / "latest" / "summary.json"
+        if p.exists():
+            try:
+                with p.open("r", encoding="utf-8") as f:
+                    loaded[m] = json.load(f)
+            except Exception as exc:
+                logger.warning("Failed to load existing summary for %s: %s", m, exc)
+    return loaded
+
+
+def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
+    from .models import MeshStepEvaluation, SnowLevel
+
+    steps: list[MeshStepEvaluation] = []
+    for s in d.get("steps", []):
+        valid_dt = datetime.strptime(s["valid_utc"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc)
+        tp = s["tokyo_point"]
+        w = s["central_23wards"]
+        a = s["tokyo_all"]
+        steps.append(
+            MeshStepEvaluation(
+                valid_utc=valid_dt,
+                lead_hours=int(s["lead_hours"]),
+                tokyo_precip_mmh=float(tp["precip_mmh"]),
+                tokyo_t850_c=float(tp["t850_c"]),
+                tokyo_t925_c=float(tp["t925_c"]),
+                tokyo_level=SnowLevel(int(tp["level"])),
+                wards_max_precip_mmh=float(w["max_precip_mmh"]),
+                wards_min_t850_c=float(w["min_t850_c"]),
+                wards_min_t925_c=float(w["min_t925_c"]),
+                wards_max_level=SnowLevel(int(w["max_level"])),
+                wards_snow_grid_ratio=float(w["snow_grid_ratio"]),
+                all_tokyo_max_precip_mmh=float(a["max_precip_mmh"]),
+                all_tokyo_min_t850_c=float(a["min_t850_c"]),
+                all_tokyo_min_t925_c=float(a["min_t925_c"]),
+                all_tokyo_max_level=SnowLevel(int(a["max_level"])),
+                all_tokyo_snow_grid_ratio=float(a["snow_grid_ratio"]),
+                spliced_from_cycle=s.get("spliced_from_cycle"),
+                reason=s.get("reason", ""),
+                map_image=s.get("map_image"),
+            )
+        )
+    return ModelSummary(
+        model=d["model"],
+        cycle_utc=datetime.strptime(d["cycle_utc"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc),
+        fetched_at_utc=datetime.strptime(d["fetched_at_utc"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc),
+        steps=steps,
+        gif_path=d.get("gif_path"),
+        meteogram_path=d.get("meteogram_path"),
+    )
+
+
+def run_pipeline(
+    cfg: dict[str, Any],
+    models: list[str] | None = None,
+    force: bool = False,
+    use_cache: bool = True,
+) -> dict[str, Any]:
+    """Run one cycle-check & dynamic generation pass for all configured models."""
+    from .viewer import build_dashboard_html
+
+    target_models = models or list(cfg["forecast"]["models"])
+    output_dir = Path(cfg["paths"]["output_dir"])
+    output_dir.mkdir(parents=True, exist_ok=True)
+    state = StateStore(cfg["paths"]["state_file"])
+
+    updated_summaries: dict[str, ModelSummary] = {}
+    run_results: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+
+    for m in target_models:
+        try:
+            summary, info = _process_model(m, cfg, state, force=force, use_cache=use_cache)
+            run_results[m] = info
+            if summary is not None:
+                updated_summaries[m] = summary
+        except Exception as exc:
+            logger.exception("Error processing model %s", m)
+            errors[m] = str(exc)
+            run_results[m] = {"model": m, "updated": False, "error": str(exc)}
+
+    # Load all latest model summaries (including models skipped because unchanged)
+    all_summaries_dict = _load_existing_summaries(output_dir, list(cfg["forecast"]["models"]))
+    all_summaries_objs: dict[str, ModelSummary] = {}
+    for m, d in all_summaries_dict.items():
+        all_summaries_objs[m] = updated_summaries[m] if m in updated_summaries else _summary_from_dict(d)
+
+    comp_rel: str | None = None
+    if all_summaries_objs:
+        comp_path = output_dir / "comparison_meteogram.png"
+        render_comparison_meteogram(all_summaries_objs, cfg, comp_path)
+        comp_rel = _rel_output_path(comp_path, output_dir)
+
+    consensus = compute_cross_model_consensus(all_summaries_objs) if all_summaries_objs else None
+
+    report_path = output_dir / "report.json"
+    existing_report: dict[str, Any] = {}
+    if report_path.exists():
+        try:
+            with report_path.open("r", encoding="utf-8") as f:
+                existing_report = json.load(f)
+        except Exception:
+            existing_report = {}
+
+    report = {
+        "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "project_name": cfg.get("project_name", "Tokyo Snow Watch"),
+        "thresholds": cfg["snow_detection"],
+        "run_results": run_results,
+        "errors": errors,
+        "comparison_meteogram": comp_rel or existing_report.get("comparison_meteogram"),
+        "consensus": consensus or existing_report.get("consensus"),
+        "models": all_summaries_dict,
+        "state": state.data,
+    }
+
+    with report_path.open("w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+
+    dashboard_path = output_dir / "index.html"
+    build_dashboard_html(report, dashboard_path)
+    report["dashboard_html"] = str(dashboard_path)
+
+    return report

@@ -1,0 +1,107 @@
+name: Tokyo Snow Watch (GFS + MSM)
+
+on:
+  push:
+    branches: ["main"]
+  schedule:
+    # Run every 30 minutes to catch GFS (00/06/12/18Z) and JMA MSM (every 3h) updates
+    - cron: "*/30 * * * *"
+  workflow_dispatch:
+    inputs:
+      force:
+        description: "Force regeneration even if cycle unchanged"
+        required: false
+        default: "false"
+        type: boolean
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "tokyo-snow-watch-pages"
+  cancel-in-progress: false
+
+jobs:
+  snow-watch:
+    runs-on: ubuntu-latest
+    outputs:
+      should_deploy: ${{ steps.run.outputs.should_deploy }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Restore cycle state and latest output cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            data/state.json
+            output
+          key: snow-watch-v1-${{ github.run_id }}
+          restore-keys: |
+            snow-watch-v1-
+
+      - name: Install ecCodes and Japanese font
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libeccodes0 libeccodes-dev fonts-ipafont-gothic
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Install Python dependencies
+        run: pip install -r requirements.txt
+
+      - name: Check GFS & MSM updates and detect snowfall
+        id: run
+        env:
+          SNOW_WATCH_WEBHOOK_URL: ${{ secrets.SNOW_WATCH_WEBHOOK_URL }}
+        run: |
+          FLAGS="--json"
+          if [ "${{ inputs.force }}" = "true" ] || [ "${{ github.event_name }}" = "push" ] || [ ! -f output/index.html ]; then
+            FLAGS="$FLAGS --force"
+          fi
+          python scripts/run_once.py $FLAGS | tee run_summary.json
+          UPDATED=$(python -c 'import json; txt=open("run_summary.json").read(); i=txt.find("{"); d=json.loads(txt[i:]) if i>=0 else {}; print("true" if any(v.get("updated") for v in d.get("run_results",{}).values()) else "false")')
+          if [ "$UPDATED" = "true" ] || [ "${{ github.event_name }}" = "push" ] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "should_deploy=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_deploy=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload generated weather maps and dashboard artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: tokyo-snow-watch-output
+          path: |
+            output/
+            data/state.json
+            data/alerts.jsonl
+          retention-days: 7
+
+      - name: Setup Pages
+        if: steps.run.outputs.should_deploy == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        if: steps.run.outputs.should_deploy == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: output
+
+  deploy-pages:
+    needs: snow-watch
+    if: needs.snow-watch.outputs.should_deploy == 'true'
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
