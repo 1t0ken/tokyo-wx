@@ -50,9 +50,15 @@ class GridSlice:
     temp_lons: np.ndarray      # 1D ascending longitudes
     t850_c: np.ndarray         # 2D [lat, lon] 850 hPa temp in °C
     t925_c: np.ndarray         # 2D [lat, lon] 925 hPa temp in °C
+    # Optional surface fields (for GFS 7-day forecast: T2m/Tmax/Tmin/Cloud)
+    t2m_c: np.ndarray | None = None
+    tmax_c: np.ndarray | None = None
+    tmin_c: np.ndarray | None = None
+    tcdc_pct: np.ndarray | None = None
     # Optional extra fields
     spliced_from_cycle: str | None = None
     precip_note: str = ""
+    extra: dict[str, Any] = field(default_factory=dict)
 
     @property
     def cycle_id(self) -> str:
@@ -92,6 +98,11 @@ class MeshStepEvaluation:
     wards_new_snow_cm: float = 0.0
     wards_snow_depth_cm: float = 0.0
     all_tokyo_snow_depth_cm: float = 0.0
+    # Optional surface forecast fields at Tokyo point (for 7-day forecast display only; NOT used in snow depth)
+    tokyo_t2m_c: float | None = None
+    tokyo_tmax_c: float | None = None
+    tokyo_tmin_c: float | None = None
+    tokyo_tcdc_pct: float | None = None
     # Metadata
     spliced_from_cycle: str | None = None
     reason: str = ""
@@ -99,20 +110,29 @@ class MeshStepEvaluation:
     map_images: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
+        pt_dict: dict[str, Any] = {
+            "precip_mmh": round(self.tokyo_precip_mmh, 2),
+            "t850_c": round(self.tokyo_t850_c, 2),
+            "t925_c": round(self.tokyo_t925_c, 2),
+            "level": int(self.tokyo_level),
+            "level_name": self.tokyo_level.name,
+            "level_ja": self.tokyo_level.label_ja,
+            "snow_fraction": round(self.tokyo_snow_fraction, 2),
+            "new_snow_cm": round(self.tokyo_new_snow_cm, 2),
+            "snow_depth_cm": round(self.tokyo_snow_depth_cm, 1),
+        }
+        if self.tokyo_t2m_c is not None:
+            pt_dict["t2m_c"] = round(self.tokyo_t2m_c, 1)
+        if self.tokyo_tmax_c is not None:
+            pt_dict["tmax_c"] = round(self.tokyo_tmax_c, 1)
+        if self.tokyo_tmin_c is not None:
+            pt_dict["tmin_c"] = round(self.tokyo_tmin_c, 1)
+        if self.tokyo_tcdc_pct is not None:
+            pt_dict["tcdc_pct"] = round(self.tokyo_tcdc_pct, 1)
         return {
             "valid_utc": self.valid_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
             "lead_hours": self.lead_hours,
-            "tokyo_point": {
-                "precip_mmh": round(self.tokyo_precip_mmh, 2),
-                "t850_c": round(self.tokyo_t850_c, 2),
-                "t925_c": round(self.tokyo_t925_c, 2),
-                "level": int(self.tokyo_level),
-                "level_name": self.tokyo_level.name,
-                "level_ja": self.tokyo_level.label_ja,
-                "snow_fraction": round(self.tokyo_snow_fraction, 2),
-                "new_snow_cm": round(self.tokyo_new_snow_cm, 2),
-                "snow_depth_cm": round(self.tokyo_snow_depth_cm, 1),
-            },
+            "tokyo_point": pt_dict,
             "central_23wards": {
                 "max_precip_mmh": round(self.wards_max_precip_mmh, 2),
                 "min_t850_c": round(self.wards_min_t850_c, 2),
@@ -143,7 +163,7 @@ class MeshStepEvaluation:
 
 @dataclass
 class ModelSummary:
-    """Summary of one model run over the 48-hour forecast window."""
+    """Summary of one model run over its forecast window."""
     model: str
     cycle_utc: datetime
     fetched_at_utc: datetime
@@ -151,6 +171,7 @@ class ModelSummary:
     gif_path: str | None = None
     meteogram_path: str | None = None
     snow_depth_summary: dict[str, Any] = field(default_factory=dict)
+    tokyo_hourly_precip: dict[str, float] = field(default_factory=dict)
 
     @property
     def cycle_id(self) -> str:
@@ -199,6 +220,7 @@ class ModelSummary:
             "snow_valid_times_wards": snow_steps_wards,
             "snow_valid_times_all": snow_steps_all,
             "snow_depth_summary": self.snow_depth_summary,
+            "tokyo_hourly_precip": self.tokyo_hourly_precip,
             "gif_path": self.gif_path,
             "meteogram_path": self.meteogram_path,
             "steps": [s.to_dict() for s in self.steps],

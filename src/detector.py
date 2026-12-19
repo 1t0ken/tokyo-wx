@@ -190,6 +190,20 @@ def evaluate_slice(slc: GridSlice, cfg: dict[str, Any]) -> MeshStepEvaluation:
     pt_t925 = float(t925_interp(query)[0])
     pt_level = classify_snow_level(pt_p, pt_t850, pt_t925, rules)
 
+    def _interp_opt(arr: np.ndarray | None) -> float | None:
+        if arr is None:
+            return None
+        fn = RegularGridInterpolator(
+            (slc.temp_lats, slc.temp_lons), arr, method="linear", bounds_error=False, fill_value=None
+        )
+        v = float(fn(query)[0])
+        return None if np.isnan(v) else v
+
+    pt_t2m = _interp_opt(slc.t2m_c)
+    pt_tmax = _interp_opt(slc.tmax_c)
+    pt_tmin = _interp_opt(slc.tmin_c)
+    pt_tcdc = _interp_opt(slc.tcdc_pct)
+
     wards_box = cfg["tokyo_mesh"]["central_23wards"]
     all_box = cfg["tokyo_mesh"]["tokyo_all"]
 
@@ -243,6 +257,10 @@ def evaluate_slice(slc: GridSlice, cfg: dict[str, Any]) -> MeshStepEvaluation:
         all_tokyo_min_t925_c=a_925,
         all_tokyo_max_level=a_lvl,
         all_tokyo_snow_grid_ratio=a_ratio,
+        tokyo_t2m_c=pt_t2m,
+        tokyo_tmax_c=pt_tmax,
+        tokyo_tmin_c=pt_tmin,
+        tokyo_tcdc_pct=pt_tcdc,
         spliced_from_cycle=slc.spliced_from_cycle,
         reason="; ".join(reasons),
     )

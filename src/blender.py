@@ -388,3 +388,277 @@ def build_blended_forecast(
         "summary": summary_by_window,
         "steps": steps_out,
     }
+
+
+def _interp_scalar(target_utc: datetime, pts: list[tuple[datetime, float]]) -> float | None:
+    """Linearly interpolate a scalar value at target_utc from sorted (datetime, value) points."""
+    if not pts:
+        return None
+    if target_utc <= pts[0][0]:
+        return pts[0][1]
+    if target_utc >= pts[-1][0]:
+        return pts[-1][1]
+    for i in range(len(pts) - 1):
+        t0, v0 = pts[i]
+        t1, v1 = pts[i + 1]
+        if t0 <= target_utc <= t1:
+            span = (t1 - t0).total_seconds()
+            if span <= 0:
+                return v1
+            alpha = (target_utc - t0).total_seconds() / span
+            return v0 + alpha * (v1 - v0)
+    return pts[-1][1]
+
+
+def _bucket_precip_rate(target_utc: datetime, steps: list[MeshStepEvaluation]) -> float | None:
+    """Return hourly precip rate (mm/h) for the accumulation bucket containing target_utc."""
+    if not steps:
+        return None
+    for i in range(1, len(steps)):
+        if steps[i - 1].valid_utc < target_utc <= steps[i].valid_utc:
+            return float(steps[i].tokyo_precip_mmh)
+    if target_utc == steps[0].valid_utc:
+        return float(steps[0].tokyo_precip_mmh)
+    return None
+
+
+def build_hourly_48h_series(
+    summaries: dict[str, ModelSummary],
+    cfg: dict[str, Any],
+) -> dict[str, Any] | None:
+    """
+    Build a true 1-hour resolution (48 bars) Tokyo series combining MSM 70% : GFS 30%.
+    Uses MSM's exact 1-hour Lsurf precipitation (r1h) blended with GFS 3h/6h hourly rates,
+    and simulates 1-hour snowpack depth & rain/sleet/snow phase using 850T/925T lapse model.
+    """
+    if not summaries:
+        return None
+
+    blend_cfg = cfg.get("forecast", {}).get("blend", {})
+    horizon_h = int(blend_cfg.get("cutoff_hours", 48))
+    w_msm_cfg = float(blend_cfg.get("msm_weight_within_cutoff", 0.70))
+    w_gfs_cfg = float(blend_cfg.get("gfs_weight_within_cutoff", 0.30))
+    w_sum = w_msm_cfg + w_gfs_cfg
+    if w_sum > 0:
+        w_msm_cfg /= w_sum
+        w_gfs_cfg /= w_sum
+
+    msm = summaries.get("msm")
+    gfs = summaries.get("gfs")
+    msm_steps = sorted(msm.steps, key=lambda s: s.valid_utc) if msm else []
+    gfs_steps = sorted(gfs.steps, key=lambda s: s.valid_utc) if gfs else []
+
+    base_utc = msm.cycle_utc if msm else gfs.cycle_utc  # type: ignore[union-attr]
+    msm_hourly = (msm.tokyo_hourly_precip or {}) if msm else {}
+
+    msm_t850_pts = [(s.valid_utc, float(s.tokyo_t850_c)) for s in msm_steps]
+    msm_t925_pts = [(s.valid_utc, float(s.tokyo_t925_c)) for s in msm_steps]
+    gfs_t850_pts = [(s.valid_utc, float(s.tokyo_t850_c)) for s in gfs_steps]
+    gfs_t925_pts = [(s.valid_utc, float(s.tokyo_t925_c)) for s in gfs_steps]
+
+    params = cfg.get("snow_depth_model", {})
+    flat_lapse = float(params.get("flatland_lapse_c", 3.15))
+    cold_shift = float(params.get("cold_shift_c", -1.0))
+
+    raw_hours: list[tuple[int, datetime, float, float, float]] = []
+    for h in range(1, horizon_h + 1):
+        vt = base_utc + timedelta(hours=h)
+        vt_iso = _iso_utc(vt)
+
+        # MSM 1h precip (exact Lsurf r1h preferred, fallback to enclosing 3h step)
+        m_p: float | None = None
+        if msm is not None:
+            if vt_iso in msm_hourly:
+                m_p = float(msm_hourly[vt_iso])
+            else:
+                m_p = _bucket_precip_rate(vt, msm_steps)
+        g_p = _bucket_precip_rate(vt, gfs_steps) if gfs is not None else None
+
+        m_t8 = _interp_scalar(vt, msm_t850_pts) if msm_steps else None
+        m_t9 = _interp_scalar(vt, msm_t925_pts) if msm_steps else None
+        g_t8 = _interp_scalar(vt, gfs_t850_pts) if gfs_steps else None
+        g_t9 = _interp_scalar(vt, gfs_t925_pts) if gfs_steps else None
+
+        if m_p is not None and g_p is not None:
+            p = w_msm_cfg * m_p + w_gfs_cfg * g_p
+        elif m_p is not None:
+            p = m_p
+        elif g_p is not None:
+            p = g_p
+        else:
+            p = 0.0
+
+        if m_t8 is not None and g_t8 is not None:
+            t8 = w_msm_cfg * m_t8 + w_gfs_cfg * g_t8
+            t9 = w_msm_cfg * (m_t9 if m_t9 is not None else g_t9 or 0.0) + w_gfs_cfg * (g_t9 if g_t9 is not None else m_t9 or 0.0)
+        elif m_t8 is not None and m_t9 is not None:
+            t8, t9 = m_t8, m_t9
+        elif g_t8 is not None and g_t9 is not None:
+            t8, t9 = g_t8, g_t9
+        else:
+            continue
+
+        raw_hours.append((h, vt, max(0.0, p), t8, t9))
+
+    if not raw_hours:
+        return None
+
+    series_in = [(p, t8, t9) for _, _, p, t8, t9 in raw_hours]
+    dt_list = [1.0] * len(series_in)
+    base_est, base_sum = simulate_snowpack_series(series_in, dt_list, params, lapse_c=flat_lapse)
+    _, cold_sum = simulate_snowpack_series(series_in, dt_list, params, lapse_c=flat_lapse + cold_shift)
+
+    hours_out: list[dict[str, Any]] = []
+    total_precip = 0.0
+    for idx, (h, vt, p, t8, t9) in enumerate(raw_hours):
+        est = base_est[idx]
+        total_precip += p
+        if p < 0.05:
+            phase = "none"
+        elif est.snow_fraction >= 0.75:
+            phase = "snow"
+        elif est.snow_fraction >= 0.25:
+            phase = "sleet"
+        else:
+            phase = "rain"
+        hours_out.append({
+            "lead_hour": h,
+            "valid_utc": _iso_utc(vt),
+            "precip_mm": round(p, 2),
+            "snow_depth_cm": est.snow_depth_cm,
+            "new_snow_cm": est.new_snow_cm,
+            "snow_fraction": est.snow_fraction,
+            "phase": phase,
+            "t850_c": round(t8, 1),
+            "t925_c": round(t9, 1),
+        })
+
+    peak_idx = int(base_sum["peak_step_index"])
+    peak_cm = float(base_sum["peak_depth_cm"])
+    cold_cm = float(cold_sum["peak_depth_cm"])
+    peak_utc = _iso_utc(raw_hours[peak_idx][1]) if (0 <= peak_idx < len(raw_hours) and peak_cm > 0.05) else None
+
+    return {
+        "base_utc": _iso_utc(base_utc),
+        "horizon_hours": horizon_h,
+        "peak_depth_cm": round(peak_cm, 1),
+        "cold_potential_cm": round(cold_cm, 1),
+        "peak_valid_utc": peak_utc,
+        "total_precip_mm": round(total_precip, 1),
+        "show_snow_card": peak_cm >= 1.0,
+        "hours": hours_out,
+    }
+
+
+def build_gfs_weekly_forecast(
+    gfs_summary: ModelSummary | None,
+    cfg: dict[str, Any],
+) -> list[dict[str, Any]]:
+    """Aggregate GFS 0..168h Tokyo steps into a clean 7-day JST daily weather forecast."""
+    if gfs_summary is None or not gfs_summary.steps:
+        return []
+
+    steps = sorted(gfs_summary.steps, key=lambda s: s.valid_utc)
+    weekday_names = ("月", "火", "水", "木", "金", "土", "日")
+
+    by_day: dict[str, dict[str, Any]] = {}
+    for idx, s in enumerate(steps):
+        dt_h = 0.0 if idx == 0 else max(0.0, (s.valid_utc - steps[idx - 1].valid_utc).total_seconds() / 3600.0)
+        jst_dt = s.valid_utc.astimezone(JST)
+        day_key = jst_dt.strftime("%Y-%m-%d")
+
+        entry = by_day.setdefault(day_key, {
+            "date_jst": day_key,
+            "jst_date_obj": jst_dt.date(),
+            "hours_covered": 0.0,
+            "precip_mm": 0.0,
+            "snow_cm": 0.0,
+            "snow_depth_max_cm": 0.0,
+            "snow_liq_mm": 0.0,
+            "sleet_liq_mm": 0.0,
+            "tmax_vals": [],
+            "tmin_vals": [],
+            "tcdc_day": [],
+            "tcdc_all": [],
+        })
+
+        entry["hours_covered"] += dt_h if dt_h > 0 else 3.0
+        step_p = float(s.tokyo_precip_mmh) * dt_h if dt_h > 0 else 0.0
+        entry["precip_mm"] += step_p
+        entry["snow_cm"] += float(s.tokyo_new_snow_cm)
+        entry["snow_depth_max_cm"] = max(entry["snow_depth_max_cm"], float(s.tokyo_snow_depth_cm))
+
+        sf = float(s.tokyo_snow_fraction)
+        if step_p > 0:
+            if sf >= 0.75:
+                entry["snow_liq_mm"] += step_p
+            elif sf >= 0.25:
+                entry["sleet_liq_mm"] += step_p
+
+        if s.tokyo_tmax_c is not None:
+            entry["tmax_vals"].append(float(s.tokyo_tmax_c))
+        if s.tokyo_tmin_c is not None:
+            entry["tmin_vals"].append(float(s.tokyo_tmin_c))
+        if s.tokyo_t2m_c is not None:
+            entry["tmax_vals"].append(float(s.tokyo_t2m_c))
+            entry["tmin_vals"].append(float(s.tokyo_t2m_c))
+
+        if s.tokyo_tcdc_pct is not None:
+            c = float(s.tokyo_tcdc_pct)
+            entry["tcdc_all"].append(c)
+            if 6 <= jst_dt.hour <= 18:
+                entry["tcdc_day"].append(c)
+
+    ordered_keys = sorted(by_day.keys())
+    # Drop a trailing tiny fragment day (< 9h coverage) when we already have 7 fuller days
+    if len(ordered_keys) > 7 and by_day[ordered_keys[-1]]["hours_covered"] < 9.0:
+        ordered_keys = ordered_keys[:-1]
+    ordered_keys = ordered_keys[:7]
+
+    days_out: list[dict[str, Any]] = []
+    for k in ordered_keys:
+        e = by_day[k]
+        d_obj = e["jst_date_obj"]
+        wd = weekday_names[d_obj.weekday()]
+        p_mm = float(e["precip_mm"])
+        s_cm = float(e["snow_cm"])
+        c_list = e["tcdc_day"] or e["tcdc_all"]
+        mean_cloud = sum(c_list) / len(c_list) if c_list else 50.0
+
+        if p_mm >= 1.0:
+            snow_share = (e["snow_liq_mm"] + 0.5 * e["sleet_liq_mm"]) / max(0.1, p_mm)
+            mix_share = (e["snow_liq_mm"] + e["sleet_liq_mm"]) / max(0.1, p_mm)
+            if s_cm >= 1.0 and snow_share >= 0.45:
+                w_code, w_icon, w_ja = "snow", "❄", "雪"
+            elif mix_share >= 0.25 or s_cm >= 0.5:
+                w_code, w_icon, w_ja = "sleet", "🌨", "みぞれ"
+            else:
+                w_code, w_icon, w_ja = "rain", "☔", "雨"
+        else:
+            if mean_cloud < 35.0:
+                w_code, w_icon, w_ja = "sunny", "☀", "晴"
+            elif mean_cloud < 70.0:
+                w_code, w_icon, w_ja = "partly_cloudy", "⛅", "晴時々曇"
+            else:
+                w_code, w_icon, w_ja = "cloudy", "☁", "曇"
+
+        tmax = round(max(e["tmax_vals"]), 1) if e["tmax_vals"] else None
+        tmin = round(min(e["tmin_vals"]), 1) if e["tmin_vals"] else None
+
+        days_out.append({
+            "date_jst": k,
+            "date_label": f"{d_obj.month}/{d_obj.day}",
+            "weekday_ja": wd,
+            "weather_code": w_code,
+            "weather_icon": w_icon,
+            "weather_ja": w_ja,
+            "precip_mm": round(p_mm, 1),
+            "snow_cm": round(s_cm, 1),
+            "snow_depth_max_cm": round(float(e["snow_depth_max_cm"]), 1),
+            "tmax_c": tmax,
+            "tmin_c": tmin,
+            "cloud_pct": round(mean_cloud, 0),
+        })
+
+    return days_out
+

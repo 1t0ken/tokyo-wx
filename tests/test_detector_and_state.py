@@ -202,6 +202,101 @@ class TestSnowDetector(unittest.TestCase):
             blended["summary"]["within_48h"]["tokyo_point"]["peak_depth_cm"],
         )
 
+    def test_hourly_48h_phases_and_gfs_weekly_forecast(self) -> None:
+        from src.blender import build_gfs_weekly_forecast, build_hourly_48h_series
+        from src.models import MeshStepEvaluation
+        from src.snow_depth import apply_snow_depth_estimates
+
+        cycle = datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
+
+        def make_eval(lead_h: int, p: float, t8: float, t9: float, t2m: float, tcdc: float) -> MeshStepEvaluation:
+            return MeshStepEvaluation(
+                valid_utc=cycle + timedelta(hours=lead_h),
+                lead_hours=lead_h,
+                tokyo_precip_mmh=p,
+                tokyo_t850_c=t8,
+                tokyo_t925_c=t9,
+                tokyo_level=SnowLevel.NONE,
+                wards_max_precip_mmh=p,
+                wards_min_t850_c=t8,
+                wards_min_t925_c=t9,
+                wards_max_level=SnowLevel.NONE,
+                wards_snow_grid_ratio=0.0,
+                all_tokyo_max_precip_mmh=p,
+                all_tokyo_min_t850_c=t8,
+                all_tokyo_min_t925_c=t9,
+                all_tokyo_max_level=SnowLevel.NONE,
+                all_tokyo_snow_grid_ratio=0.0,
+                tokyo_t2m_c=t2m,
+                tokyo_tmax_c=t2m + 2.0,
+                tokyo_tmin_c=t2m - 2.0,
+                tokyo_tcdc_pct=tcdc,
+            )
+
+        # Build 48h MSM with rain (h=3), sleet (h=12), snow (h=24..30)
+        msm_steps = []
+        msm_hourly = {}
+        for h in range(0, 49, 3):
+            if h == 3:
+                msm_steps.append(make_eval(h, 2.0, 2.0, 4.0, 9.0, 95.0))
+            elif h == 12:
+                msm_steps.append(make_eval(h, 2.0, -2.5, -1.8, 2.0, 95.0))
+            elif 24 <= h <= 30:
+                msm_steps.append(make_eval(h, 2.5, -5.5, -3.5, 0.5, 100.0))
+            else:
+                msm_steps.append(make_eval(h, 0.0, 0.0, 2.0, 7.0, 20.0))
+        for h in range(1, 49):
+            vt_iso = (cycle + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%MZ")
+            if h == 3:
+                msm_hourly[vt_iso] = 2.0
+            elif h == 12:
+                msm_hourly[vt_iso] = 2.0
+            elif 24 <= h <= 30:
+                msm_hourly[vt_iso] = 2.5
+            else:
+                msm_hourly[vt_iso] = 0.0
+
+        # GFS 0..168h
+        gfs_steps = []
+        for h in list(range(0, 49, 3)) + list(range(54, 169, 6)):
+            if h == 12:
+                gfs_steps.append(make_eval(h, 2.0, -3.5, -1.8, 2.0, 95.0))
+            elif 24 <= h <= 30:
+                gfs_steps.append(make_eval(h, 2.0, -5.0, -3.0, 1.0, 95.0))
+            elif 96 <= h <= 102:
+                gfs_steps.append(make_eval(h, 1.5, 3.0, 6.0, 11.0, 90.0))
+            else:
+                gfs_steps.append(make_eval(h, 0.0, 1.0, 4.0, 8.0, 15.0))
+        apply_snow_depth_estimates(gfs_steps, self.cfg)
+
+        summaries = {
+            "msm": ModelSummary("msm", cycle, cycle, msm_steps, tokyo_hourly_precip=msm_hourly),
+            "gfs": ModelSummary("gfs", cycle, cycle, gfs_steps),
+        }
+
+        hourly = build_hourly_48h_series(summaries, self.cfg)
+        self.assertIsNotNone(hourly)
+        assert hourly is not None
+        self.assertEqual(len(hourly["hours"]), 48)
+        self.assertTrue(hourly["show_snow_card"])
+        phases = {h["lead_hour"]: h["phase"] for h in hourly["hours"]}
+        self.assertEqual(phases[3], "rain")
+        self.assertEqual(phases[12], "sleet")
+        self.assertEqual(phases[27], "snow")
+        self.assertGreater(hourly["peak_depth_cm"], 5.0)
+
+        weekly = build_gfs_weekly_forecast(summaries["gfs"], self.cfg)
+        self.assertEqual(len(weekly), 7)
+        snow_days = [d for d in weekly if d["weather_code"] == "snow"]
+        rain_days = [d for d in weekly if d["weather_code"] == "rain"]
+        sunny_days = [d for d in weekly if d["weather_code"] == "sunny"]
+        self.assertGreaterEqual(len(snow_days), 1)
+        self.assertGreaterEqual(len(rain_days), 1)
+        self.assertGreaterEqual(len(sunny_days), 1)
+        for d in weekly:
+            self.assertIsNotNone(d["tmax_c"])
+            self.assertIsNotNone(d["tmin_c"])
+
 
 if __name__ == "__main__":
     unittest.main()

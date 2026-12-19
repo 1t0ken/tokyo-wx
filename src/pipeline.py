@@ -89,62 +89,49 @@ def _process_model(
 
     evaluations = [evaluate_slice(slc, cfg) for slc in slices]
     snow_depth_summary = apply_snow_depth_estimates(evaluations, cfg)
+    tokyo_hourly_precip = dict(slices[0].extra.get("tokyo_hourly_precip", {})) if slices else {}
 
-    render_tasks: list[tuple[GridSlice, Any, Path, str]] = []
-    frame_paths_t850: list[Path] = []
-    layers = ("t850", "t925", "both")
+    # Render weather maps ONLY for MSM (48h, 850T and 925T layers)
+    if model_name == "msm":
+        render_tasks: list[tuple[GridSlice, Any, Path, str]] = []
+        layers = ("t850", "t925")
 
-    for slc, ev in zip(slices, evaluations):
-        for layer in layers:
-            fname = f"{model_name}_{cycle_id}_f{slc.lead_hours:03d}_{layer}.png"
-            img_path = model_out_dir / fname
-            ev.map_images[layer] = _rel_output_path(img_path, output_dir) or ""
-            render_tasks.append((slc, ev, img_path, layer))
-            if layer == "t850":
-                frame_paths_t850.append(img_path)
-        ev.map_image = ev.map_images["t850"]
+        for slc, ev in zip(slices, evaluations):
+            for layer in layers:
+                fname = f"{model_name}_{cycle_id}_f{slc.lead_hours:03d}_{layer}.png"
+                img_path = model_out_dir / fname
+                ev.map_images[layer] = _rel_output_path(img_path, output_dir) or ""
+                render_tasks.append((slc, ev, img_path, layer))
+            ev.map_image = ev.map_images["t850"]
 
-    # Render maps in parallel across CPU cores for speed
-    from concurrent.futures import ProcessPoolExecutor
-    import os
-    max_workers = min(4, max(1, os.cpu_count() or 2))
-    # Pre-warm Cartopy shapefile downloads in main process before forking
-    if render_tasks:
-        first_slc, first_ev, first_path, first_layer = render_tasks[0]
-        render_weather_map(first_slc, first_ev, cfg, first_path, temp_layer=first_layer)
-    if len(render_tasks) > 1:
-        with ProcessPoolExecutor(max_workers=max_workers) as pool:
-            futs = [
-                pool.submit(render_weather_map, slc, ev, cfg, img_path, layer)
-                for slc, ev, img_path, layer in render_tasks[1:]
-            ]
-            for fut in futs:
-                fut.result()
-
-    gif_rel: str | None = None
-    if cfg.get("plotting", {}).get("generate_gif", True) and frame_paths_t850:
-        max_lead = max((s.lead_hours for s in evaluations), default=48)
-        gif_name = f"{model_name}_{max_lead}h.gif"
-        gif_path = latest_dir / gif_name
-        create_animation_gif(
-            frame_paths_t850,
-            gif_path,
-            fps=int(cfg["plotting"].get("gif_fps", 2)),
-        )
-        gif_rel = _rel_output_path(gif_path, output_dir)
+        from concurrent.futures import ProcessPoolExecutor
+        import os
+        max_workers = min(4, max(1, os.cpu_count() or 2))
+        if render_tasks:
+            first_slc, first_ev, first_path, first_layer = render_tasks[0]
+            render_weather_map(first_slc, first_ev, cfg, first_path, temp_layer=first_layer)
+        if len(render_tasks) > 1:
+            with ProcessPoolExecutor(max_workers=max_workers) as pool:
+                futs = [
+                    pool.submit(render_weather_map, slc, ev, cfg, img_path, layer)
+                    for slc, ev, img_path, layer in render_tasks[1:]
+                ]
+                for fut in futs:
+                    fut.result()
+    else:
+        # Remove unused GFS map directory so Pages artifacts stay slim
+        shutil.rmtree(model_out_dir, ignore_errors=True)
 
     summary = ModelSummary(
         model=model_name,
         cycle_utc=latest_cycle,
         fetched_at_utc=fetched_at,
         steps=evaluations,
-        gif_path=gif_rel,
+        gif_path=None,
+        meteogram_path=None,
         snow_depth_summary=snow_depth_summary,
+        tokyo_hourly_precip=tokyo_hourly_precip,
     )
-
-    meteo_path = latest_dir / f"{model_name}_meteogram.png"
-    render_model_meteogram(summary, cfg, meteo_path)
-    summary.meteogram_path = _rel_output_path(meteo_path, output_dir)
 
     # Save per-model summary JSON
     summary_json_path = latest_dir / "summary.json"
@@ -214,6 +201,10 @@ def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
                 wards_new_snow_cm=float(w.get("new_snow_cm", 0.0)),
                 wards_snow_depth_cm=float(w.get("snow_depth_cm", 0.0)),
                 all_tokyo_snow_depth_cm=float(a.get("snow_depth_cm", 0.0)),
+                tokyo_t2m_c=float(tp["t2m_c"]) if tp.get("t2m_c") is not None else None,
+                tokyo_tmax_c=float(tp["tmax_c"]) if tp.get("tmax_c") is not None else None,
+                tokyo_tmin_c=float(tp["tmin_c"]) if tp.get("tmin_c") is not None else None,
+                tokyo_tcdc_pct=float(tp["tcdc_pct"]) if tp.get("tcdc_pct") is not None else None,
                 spliced_from_cycle=s.get("spliced_from_cycle"),
                 reason=s.get("reason", ""),
                 map_image=s.get("map_image"),
@@ -228,6 +219,7 @@ def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
         gif_path=d.get("gif_path"),
         meteogram_path=d.get("meteogram_path"),
         snow_depth_summary=d.get("snow_depth_summary", {}),
+        tokyo_hourly_precip={str(k): float(v) for k, v in (d.get("tokyo_hourly_precip") or {}).items()},
     )
 
 
@@ -263,7 +255,11 @@ def run_pipeline(
     use_cache: bool = True,
 ) -> dict[str, Any]:
     """Run one cycle-check & dynamic generation pass for all configured models."""
-    from .blender import build_blended_forecast
+    from .blender import (
+        build_blended_forecast,
+        build_gfs_weekly_forecast,
+        build_hourly_48h_series,
+    )
     from .viewer import build_dashboard_html
 
     target_models = models or list(cfg["forecast"]["models"])
@@ -293,12 +289,8 @@ def run_pipeline(
         all_summaries_objs[m] = updated_summaries[m] if m in updated_summaries else _summary_from_dict(d)
 
     blended = build_blended_forecast(all_summaries_objs, cfg) if all_summaries_objs else None
-
-    comp_rel: str | None = None
-    if all_summaries_objs:
-        comp_path = output_dir / "comparison_meteogram.png"
-        render_comparison_meteogram(all_summaries_objs, cfg, comp_path, blended=blended)
-        comp_rel = _rel_output_path(comp_path, output_dir)
+    hourly_48h = build_hourly_48h_series(all_summaries_objs, cfg) if all_summaries_objs else None
+    weekly_gfs = build_gfs_weekly_forecast(all_summaries_objs.get("gfs"), cfg)
 
     consensus = compute_cross_model_consensus(all_summaries_objs) if all_summaries_objs else None
     snow_depth_overview = _compute_snow_depth_overview(all_summaries_objs) if all_summaries_objs else {}
@@ -320,9 +312,10 @@ def run_pipeline(
         "snow_depth_model": cfg.get("snow_depth_model", {}),
         "run_results": run_results,
         "errors": errors,
-        "comparison_meteogram": comp_rel or existing_report.get("comparison_meteogram"),
         "consensus": consensus or existing_report.get("consensus"),
         "blended": blended or existing_report.get("blended"),
+        "hourly_48h": hourly_48h or existing_report.get("hourly_48h"),
+        "weekly_gfs": weekly_gfs or existing_report.get("weekly_gfs", []),
         "snow_depth_overview": snow_depth_overview,
         "models": all_summaries_dict,
         "state": state.data,

@@ -73,7 +73,12 @@ def _parse_idx_ranges(idx_text: str, fhr: int) -> dict[str, tuple[int, int | Non
         "t850": ":TMP:850 mb:",
         "t925": ":TMP:925 mb:",
         "precip": precip_pattern,
+        "t2m": ":TMP:2 m above ground:",
     }
+    if fhr > 0:
+        targets["tmax"] = ":TMAX:2 m above ground:"
+        targets["tmin"] = ":TMIN:2 m above ground:"
+
     ranges: dict[str, tuple[int, int | None]] = {}
 
     for i, (start, line) in enumerate(entries):
@@ -81,6 +86,12 @@ def _parse_idx_ranges(idx_text: str, fhr: int) -> dict[str, tuple[int, int | Non
         for key, pat in targets.items():
             if key not in ranges and pat in line:
                 ranges[key] = (start, end)
+        # Prefer interval-averaged TCDC when fhr > 0, fallback to instantaneous
+        if ":TCDC:entire atmosphere:" in line:
+            if fhr > 0 and "ave fcst" in line:
+                ranges["tcdc"] = (start, end)
+            elif "tcdc" not in ranges:
+                ranges["tcdc"] = (start, end)
 
     # Fallback if exact APCP interval missing (e.g. instantaneous PRATE)
     if "precip" not in ranges:
@@ -143,7 +154,7 @@ def _fetch_gfs_step(
     bounds: tuple[float, float, float, float],
     timeout: int,
 ) -> dict[str, Any]:
-    """Fetch TMP 850, TMP 925, and precip for a single GFS forecast hour."""
+    """Fetch TMP 850, TMP 925, precip, and surface T2m/Tmax/Tmin/TCDC for one GFS step."""
     grib_url, idx_url = _gfs_urls(base_url, cycle_utc, fhr)
     session = requests.Session()
     idx_resp = session.get(idx_url, timeout=timeout)
@@ -153,7 +164,7 @@ def _fetch_gfs_step(
     lat_min, lat_max, lon_min, lon_max = bounds
     out: dict[str, Any] = {"fhr": fhr, "precip_kind": "apcp"}
 
-    for key in ("t850", "t925", "precip", "precip_prate"):
+    for key in ("t850", "t925", "precip", "precip_prate", "t2m", "tmax", "tmin", "tcdc"):
         if key not in ranges:
             continue
         start, end = ranges[key]
@@ -163,8 +174,10 @@ def _fetch_gfs_step(
         lats, lons, arr = _decode_single_grib_crop(resp.content, lat_min, lat_max, lon_min, lon_max)
         out["lats"] = lats
         out["lons"] = lons
-        if key in ("t850", "t925"):
+        if key in ("t850", "t925", "t2m", "tmax", "tmin"):
             out[key] = arr - 273.15
+        elif key == "tcdc":
+            out["tcdc"] = np.clip(arr, 0.0, 100.0)
         elif key == "precip":
             out["precip_raw"] = arr
             out["precip_kind"] = "prate" if fhr == 0 else "apcp"
@@ -195,7 +208,7 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
 
     cycle_id = cycle_utc.strftime("%Y%m%d_%H%MZ")
     cache_dir = Path(cfg["paths"]["data_dir"]) / "cache" / "gfs"
-    cache_file = cache_dir / f"{cycle_id}_h{horizon}_s{step_short}_{step_ext}.npz"
+    cache_file = cache_dir / f"{cycle_id}_h{horizon}_s{step_short}_{step_ext}_v2.npz"
 
     if use_cache and cache_file.exists():
         logger.info("Loading cached GFS slices from %s", cache_file)
@@ -230,6 +243,10 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
         t925 = d["t925"]
         raw_p = d["precip_raw"]
         kind = d["precip_kind"]
+        t2m = d.get("t2m")
+        tmax = d.get("tmax", t2m)
+        tmin = d.get("tmin", t2m)
+        tcdc = d.get("tcdc")
 
         if kind == "prate":
             precip_mmh = np.maximum(0.0, raw_p * 3600.0)
@@ -267,6 +284,10 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
                 temp_lons=lons,
                 t850_c=t850.astype(np.float32),
                 t925_c=t925.astype(np.float32),
+                t2m_c=t2m.astype(np.float32) if t2m is not None else None,
+                tmax_c=tmax.astype(np.float32) if tmax is not None else None,
+                tmin_c=tmin.astype(np.float32) if tmin is not None else None,
+                tcdc_pct=tcdc.astype(np.float32) if tcdc is not None else None,
                 precip_note=note,
             )
         )
@@ -277,6 +298,7 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
 
 def _save_cached_slices(cache_file: Path, slices: list[GridSlice]) -> None:
     cache_file.parent.mkdir(parents=True, exist_ok=True)
+    nan_like = np.full_like(slices[0].t850_c, np.nan, dtype=np.float32)
     np.savez_compressed(
         cache_file,
         lead_hours=np.array([s.lead_hours for s in slices], dtype=np.int32),
@@ -285,6 +307,10 @@ def _save_cached_slices(cache_file: Path, slices: list[GridSlice]) -> None:
         precip=np.stack([s.precip_mmh for s in slices], axis=0),
         t850=np.stack([s.t850_c for s in slices], axis=0),
         t925=np.stack([s.t925_c for s in slices], axis=0),
+        t2m=np.stack([s.t2m_c if s.t2m_c is not None else nan_like for s in slices], axis=0),
+        tmax=np.stack([s.tmax_c if s.tmax_c is not None else nan_like for s in slices], axis=0),
+        tmin=np.stack([s.tmin_c if s.tmin_c is not None else nan_like for s in slices], axis=0),
+        tcdc=np.stack([s.tcdc_pct if s.tcdc_pct is not None else nan_like for s in slices], axis=0),
     )
 
 
@@ -292,9 +318,14 @@ def _load_cached_slices(cache_file: Path, cycle_utc: datetime) -> list[GridSlice
     z = np.load(cache_file)
     lats = z["lats"]
     lons = z["lons"]
+    has_sfc = "t2m" in z
     slices: list[GridSlice] = []
     for idx, fhr in enumerate(z["lead_hours"]):
         fhr_int = int(fhr)
+        t2m = z["t2m"][idx] if has_sfc and not np.all(np.isnan(z["t2m"][idx])) else None
+        tmax = z["tmax"][idx] if has_sfc and not np.all(np.isnan(z["tmax"][idx])) else None
+        tmin = z["tmin"][idx] if has_sfc and not np.all(np.isnan(z["tmin"][idx])) else None
+        tcdc = z["tcdc"][idx] if has_sfc and not np.all(np.isnan(z["tcdc"][idx])) else None
         slices.append(
             GridSlice(
                 model="gfs",
@@ -308,7 +339,11 @@ def _load_cached_slices(cache_file: Path, cycle_utc: datetime) -> list[GridSlice
                 temp_lons=lons,
                 t850_c=z["t850"][idx],
                 t925_c=z["t925"][idx],
-                precip_note="cached GFS 3h mean (mm/h)",
+                t2m_c=t2m,
+                tmax_c=tmax,
+                tmin_c=tmin,
+                tcdc_pct=tcdc,
+                precip_note=f"cached GFS {'6h' if fhr_int > 48 else '3h'} mean (mm/h)",
             )
         )
     return slices
