@@ -47,6 +47,11 @@ def _interp_step(
     def _lerp(a: float, b: float) -> float:
         return a + alpha * (b - a)
 
+    def _lerp_opt(a: float | None, b: float | None) -> float | None:
+        if a is None or b is None:
+            return None
+        return _lerp(a, b)
+
     return MeshStepEvaluation(
         valid_utc=target_utc,
         lead_hours=int(round(_lerp(prev_s.lead_hours, next_s.lead_hours))),
@@ -64,6 +69,9 @@ def _interp_step(
         all_tokyo_min_t925_c=_lerp(prev_s.all_tokyo_min_t925_c, next_s.all_tokyo_min_t925_c),
         all_tokyo_max_level=SnowLevel.NONE,
         all_tokyo_snow_grid_ratio=_lerp(prev_s.all_tokyo_snow_grid_ratio, next_s.all_tokyo_snow_grid_ratio),
+        tokyo_rh925_pct=_lerp_opt(prev_s.tokyo_rh925_pct, next_s.tokyo_rh925_pct),
+        tokyo_u10_ms=_lerp_opt(prev_s.tokyo_u10_ms, next_s.tokyo_u10_ms),
+        tokyo_v10_ms=_lerp_opt(prev_s.tokyo_v10_ms, next_s.tokyo_v10_ms),
     )
 
 
@@ -143,9 +151,9 @@ def build_blended_forecast(
 ) -> dict[str, Any] | None:
     """
     Build a unified 1-week (168h) blended trajectory:
-      - Within cutoff_hours (48h): MSM 70% + GFS 30% (weighted average of precip, 850T, 925T)
+      - Within cutoff_hours (48h): MSM 70% + GFS 30% (weighted average of precip, 850T, 925T, 925RH, 10m wind)
       - Beyond cutoff_hours (48h..168h): GFS 100%
-    Then run the 850T/925T altitude-lapse snowpack simulation over the continuous 7-day timeline.
+    Then run the Tw925/850T + wind-direction snowpack simulation over the continuous 7-day timeline.
     """
     if not summaries:
         return None
@@ -202,9 +210,9 @@ def build_blended_forecast(
     dt_list: list[float] = []
     step_leads: list[int] = []
 
-    pt_series: list[tuple[float, float, float]] = []
-    w_series: list[tuple[float, float, float]] = []
-    a_series: list[tuple[float, float, float]] = []
+    pt_series: list[tuple[Any, ...]] = []
+    w_series: list[tuple[Any, ...]] = []
+    a_series: list[tuple[Any, ...]] = []
 
     pt_levels: list[SnowLevel] = []
     w_levels: list[SnowLevel] = []
@@ -249,9 +257,23 @@ def build_blended_forecast(
                 val += wg * float(getattr(gs, attr))
             return val
 
+        def _mix_opt(attr: str) -> float | None:
+            mv = getattr(ms, attr, None) if (ms is not None and wm > 0) else None
+            gv = getattr(gs, attr, None) if (gs is not None and wg > 0) else None
+            if mv is not None and gv is not None:
+                return wm * float(mv) + wg * float(gv)
+            if mv is not None:
+                return float(mv)
+            if gv is not None:
+                return float(gv)
+            return None
+
         pt_p = _mix("tokyo_precip_mmh")
         pt_t8 = _mix("tokyo_t850_c")
         pt_t9 = _mix("tokyo_t925_c")
+        pt_rh9 = _mix_opt("tokyo_rh925_pct")
+        pt_u10 = _mix_opt("tokyo_u10_ms")
+        pt_v10 = _mix_opt("tokyo_v10_ms")
 
         w_p = _mix("wards_max_precip_mmh")
         w_t8 = _mix("wards_min_t850_c")
@@ -265,9 +287,9 @@ def build_blended_forecast(
         w_lvl = classify_snow_level(w_p, w_t8, w_t9, rules)
         a_lvl = classify_snow_level(a_p, a_t8, a_t9, rules)
 
-        pt_series.append((pt_p, pt_t8, pt_t9))
-        w_series.append((w_p, w_t8, w_t9))
-        a_series.append((a_p, a_t8, a_t9))
+        pt_series.append((pt_p, pt_t8, pt_t9, pt_rh9, pt_u10, pt_v10))
+        w_series.append((w_p, w_t8, w_t9, pt_rh9, pt_u10, pt_v10))
+        a_series.append((a_p, a_t8, a_t9, pt_rh9, None, None))
         pt_levels.append(pt_lvl)
         w_levels.append(w_lvl)
         a_levels.append(a_lvl)
@@ -453,14 +475,28 @@ def build_hourly_48h_series(
 
     msm_t850_pts = [(s.valid_utc, float(s.tokyo_t850_c)) for s in msm_steps]
     msm_t925_pts = [(s.valid_utc, float(s.tokyo_t925_c)) for s in msm_steps]
+    msm_rh9_pts = [(s.valid_utc, float(s.tokyo_rh925_pct)) for s in msm_steps if s.tokyo_rh925_pct is not None]
+    msm_u10_pts = [(s.valid_utc, float(s.tokyo_u10_ms)) for s in msm_steps if s.tokyo_u10_ms is not None]
+    msm_v10_pts = [(s.valid_utc, float(s.tokyo_v10_ms)) for s in msm_steps if s.tokyo_v10_ms is not None]
+
     gfs_t850_pts = [(s.valid_utc, float(s.tokyo_t850_c)) for s in gfs_steps]
     gfs_t925_pts = [(s.valid_utc, float(s.tokyo_t925_c)) for s in gfs_steps]
+    gfs_rh9_pts = [(s.valid_utc, float(s.tokyo_rh925_pct)) for s in gfs_steps if s.tokyo_rh925_pct is not None]
+    gfs_u10_pts = [(s.valid_utc, float(s.tokyo_u10_ms)) for s in gfs_steps if s.tokyo_u10_ms is not None]
+    gfs_v10_pts = [(s.valid_utc, float(s.tokyo_v10_ms)) for s in gfs_steps if s.tokyo_v10_ms is not None]
 
     params = cfg.get("snow_depth_model", {})
     flat_lapse = float(params.get("flatland_lapse_c", 3.15))
     cold_shift = float(params.get("cold_shift_c", -1.0))
 
-    raw_hours: list[tuple[int, datetime, float, float, float]] = []
+    def _blend_opt(m_val: float | None, g_val: float | None) -> float | None:
+        if m_val is not None and g_val is not None:
+            return w_msm_cfg * m_val + w_gfs_cfg * g_val
+        if m_val is not None:
+            return m_val
+        return g_val
+
+    raw_hours: list[tuple[int, datetime, float, float, float, float | None, float | None, float | None]] = []
     for h in range(1, horizon_h + 1):
         vt = base_utc + timedelta(hours=h)
         vt_iso = _iso_utc(vt)
@@ -479,38 +515,33 @@ def build_hourly_48h_series(
         g_t8 = _interp_scalar(vt, gfs_t850_pts) if gfs_steps else None
         g_t9 = _interp_scalar(vt, gfs_t925_pts) if gfs_steps else None
 
-        if m_p is not None and g_p is not None:
-            p = w_msm_cfg * m_p + w_gfs_cfg * g_p
-        elif m_p is not None:
-            p = m_p
-        elif g_p is not None:
-            p = g_p
-        else:
-            p = 0.0
+        p = _blend_opt(m_p, g_p)
+        p = 0.0 if p is None else p
 
-        if m_t8 is not None and g_t8 is not None:
-            t8 = w_msm_cfg * m_t8 + w_gfs_cfg * g_t8
-            t9 = w_msm_cfg * (m_t9 if m_t9 is not None else g_t9 or 0.0) + w_gfs_cfg * (g_t9 if g_t9 is not None else m_t9 or 0.0)
-        elif m_t8 is not None and m_t9 is not None:
-            t8, t9 = m_t8, m_t9
-        elif g_t8 is not None and g_t9 is not None:
-            t8, t9 = g_t8, g_t9
-        else:
+        t8 = _blend_opt(m_t8, g_t8)
+        t9 = _blend_opt(m_t9, g_t9)
+        if t8 is None or t9 is None:
             continue
 
-        raw_hours.append((h, vt, max(0.0, p), t8, t9))
+        rh9 = _blend_opt(_interp_scalar(vt, msm_rh9_pts), _interp_scalar(vt, gfs_rh9_pts))
+        u10 = _blend_opt(_interp_scalar(vt, msm_u10_pts), _interp_scalar(vt, gfs_u10_pts))
+        v10 = _blend_opt(_interp_scalar(vt, msm_v10_pts), _interp_scalar(vt, gfs_v10_pts))
+
+        raw_hours.append((h, vt, max(0.0, p), t8, t9, rh9, u10, v10))
 
     if not raw_hours:
         return None
 
-    series_in = [(p, t8, t9) for _, _, p, t8, t9 in raw_hours]
+    series_in = [(p, t8, t9, rh9, u10, v10) for _, _, p, t8, t9, rh9, u10, v10 in raw_hours]
     dt_list = [1.0] * len(series_in)
     base_est, base_sum = simulate_snowpack_series(series_in, dt_list, params, lapse_c=flat_lapse)
     _, cold_sum = simulate_snowpack_series(series_in, dt_list, params, lapse_c=flat_lapse + cold_shift)
 
+    from .snow_depth import tokyo_wind_adjustment_c, wet_bulb_c
+
     hours_out: list[dict[str, Any]] = []
     total_precip = 0.0
-    for idx, (h, vt, p, t8, t9) in enumerate(raw_hours):
+    for idx, (h, vt, p, t8, t9, rh9, u10, v10) in enumerate(raw_hours):
         est = base_est[idx]
         total_precip += p
         if p < 0.05:
@@ -521,7 +552,7 @@ def build_hourly_48h_series(
             phase = "sleet"
         else:
             phase = "rain"
-        hours_out.append({
+        row_h: dict[str, Any] = {
             "lead_hour": h,
             "valid_utc": _iso_utc(vt),
             "precip_mm": round(p, 2),
@@ -531,7 +562,12 @@ def build_hourly_48h_series(
             "phase": phase,
             "t850_c": round(t8, 1),
             "t925_c": round(t9, 1),
-        })
+            "tw925_c": round(wet_bulb_c(t9, rh9), 1),
+            "wind_adj_c": round(tokyo_wind_adjustment_c(u10, v10, params), 2),
+        }
+        if rh9 is not None:
+            row_h["rh925_pct"] = round(rh9, 0)
+        hours_out.append(row_h)
 
     peak_idx = int(base_sum["peak_step_index"])
     peak_cm = float(base_sum["peak_depth_cm"])

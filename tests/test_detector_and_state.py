@@ -227,6 +227,9 @@ class TestSnowDetector(unittest.TestCase):
                 all_tokyo_min_t925_c=t9,
                 all_tokyo_max_level=SnowLevel.NONE,
                 all_tokyo_snow_grid_ratio=0.0,
+                tokyo_rh925_pct=90.0,
+                tokyo_u10_ms=0.0,
+                tokyo_v10_ms=-2.5,
                 tokyo_t2m_c=t2m,
                 tokyo_tmax_c=t2m + 2.0,
                 tokyo_tmin_c=t2m - 2.0,
@@ -296,6 +299,35 @@ class TestSnowDetector(unittest.TestCase):
         for d in weekly:
             self.assertIsNotNone(d["tmax_c"])
             self.assertIsNotNone(d["tmin_c"])
+
+    def test_tw925_wet_bulb_and_tokyo_wind_direction(self) -> None:
+        from src.snow_depth import estimate_step_snowfall, tokyo_wind_adjustment_c, wet_bulb_c
+
+        params = self.cfg["snow_depth_model"]
+
+        # 1. Saturated 925hPa -> Tw925 == T925; dry 925hPa -> Tw925 noticeably colder
+        self.assertAlmostEqual(wet_bulb_c(-1.5, 100.0), -1.5, places=1)
+        tw_dry = wet_bulb_c(-1.5, 65.0)
+        self.assertLess(tw_dry, -3.0)
+
+        # Dry 925hPa increases snow fraction vs saturated 925hPa at same dry T925
+        _, f_sat, _, ns_sat, _, _ = estimate_step_snowfall(2.0, -3.5, -1.5, 1.0, params, rh925_pct=100.0)
+        _, f_dry, _, ns_dry, _, _ = estimate_step_snowfall(2.0, -3.5, -1.5, 1.0, params, rh925_pct=65.0)
+        self.assertGreater(f_dry, f_sat)
+        self.assertGreater(ns_dry, ns_sat)
+
+        # 2. Tokyo wind direction: SE bay wind warms (+°C), NNW cold-air damming cools (-°C)
+        adj_se = tokyo_wind_adjustment_c(-4.0, 3.0, params)   # SE wind (toward NW)
+        adj_nnw = tokyo_wind_adjustment_c(2.0, -5.0, params)  # NNW wind (toward SSE)
+        adj_ne = tokyo_wind_adjustment_c(-3.0, -3.0, params)  # NE wind (near neutral)
+        self.assertGreater(adj_se, 0.5)
+        self.assertLess(adj_nnw, -0.4)
+        self.assertLess(abs(adj_ne), 0.2)
+
+        # Same upper air + precip: NNW wind produces more snow than SE bay wind
+        _, _, _, ns_se, _, _ = estimate_step_snowfall(2.0, -3.5, -1.8, 1.0, params, rh925_pct=95.0, u10_ms=-4.0, v10_ms=3.0)
+        _, _, _, ns_nnw, _, _ = estimate_step_snowfall(2.0, -3.5, -1.8, 1.0, params, rh925_pct=95.0, u10_ms=2.0, v10_ms=-5.0)
+        self.assertGreater(ns_nnw, ns_se)
 
 
 if __name__ == "__main__":

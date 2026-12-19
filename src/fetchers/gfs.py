@@ -72,6 +72,9 @@ def _parse_idx_ranges(idx_text: str, fhr: int) -> dict[str, tuple[int, int | Non
     targets = {
         "t850": ":TMP:850 mb:",
         "t925": ":TMP:925 mb:",
+        "rh925": ":RH:925 mb:",
+        "u10": ":UGRD:10 m above ground:",
+        "v10": ":VGRD:10 m above ground:",
         "precip": precip_pattern,
         "t2m": ":TMP:2 m above ground:",
     }
@@ -154,7 +157,7 @@ def _fetch_gfs_step(
     bounds: tuple[float, float, float, float],
     timeout: int,
 ) -> dict[str, Any]:
-    """Fetch TMP 850, TMP 925, precip, and surface T2m/Tmax/Tmin/TCDC for one GFS step."""
+    """Fetch TMP 850/925, RH 925, 10m U/V wind, precip, and surface T2m/Tmax/Tmin/TCDC."""
     grib_url, idx_url = _gfs_urls(base_url, cycle_utc, fhr)
     session = requests.Session()
     idx_resp = session.get(idx_url, timeout=timeout)
@@ -164,7 +167,7 @@ def _fetch_gfs_step(
     lat_min, lat_max, lon_min, lon_max = bounds
     out: dict[str, Any] = {"fhr": fhr, "precip_kind": "apcp"}
 
-    for key in ("t850", "t925", "precip", "precip_prate", "t2m", "tmax", "tmin", "tcdc"):
+    for key in ("t850", "t925", "rh925", "u10", "v10", "precip", "precip_prate", "t2m", "tmax", "tmin", "tcdc"):
         if key not in ranges:
             continue
         start, end = ranges[key]
@@ -176,8 +179,10 @@ def _fetch_gfs_step(
         out["lons"] = lons
         if key in ("t850", "t925", "t2m", "tmax", "tmin"):
             out[key] = arr - 273.15
-        elif key == "tcdc":
-            out["tcdc"] = np.clip(arr, 0.0, 100.0)
+        elif key in ("rh925", "tcdc"):
+            out[key] = np.clip(arr, 0.0, 100.0)
+        elif key in ("u10", "v10"):
+            out[key] = arr
         elif key == "precip":
             out["precip_raw"] = arr
             out["precip_kind"] = "prate" if fhr == 0 else "apcp"
@@ -208,7 +213,7 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
 
     cycle_id = cycle_utc.strftime("%Y%m%d_%H%MZ")
     cache_dir = Path(cfg["paths"]["data_dir"]) / "cache" / "gfs"
-    cache_file = cache_dir / f"{cycle_id}_h{horizon}_s{step_short}_{step_ext}_v2.npz"
+    cache_file = cache_dir / f"{cycle_id}_h{horizon}_s{step_short}_{step_ext}_v3.npz"
 
     if use_cache and cache_file.exists():
         logger.info("Loading cached GFS slices from %s", cache_file)
@@ -241,6 +246,9 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
         lons = d["lons"]
         t850 = d["t850"]
         t925 = d["t925"]
+        rh925 = d.get("rh925")
+        u10 = d.get("u10")
+        v10 = d.get("v10")
         raw_p = d["precip_raw"]
         kind = d["precip_kind"]
         t2m = d.get("t2m")
@@ -284,6 +292,9 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
                 temp_lons=lons,
                 t850_c=t850.astype(np.float32),
                 t925_c=t925.astype(np.float32),
+                rh925_pct=rh925.astype(np.float32) if rh925 is not None else None,
+                u10_ms=u10.astype(np.float32) if u10 is not None else None,
+                v10_ms=v10.astype(np.float32) if v10 is not None else None,
                 t2m_c=t2m.astype(np.float32) if t2m is not None else None,
                 tmax_c=tmax.astype(np.float32) if tmax is not None else None,
                 tmin_c=tmin.astype(np.float32) if tmin is not None else None,
@@ -307,6 +318,9 @@ def _save_cached_slices(cache_file: Path, slices: list[GridSlice]) -> None:
         precip=np.stack([s.precip_mmh for s in slices], axis=0),
         t850=np.stack([s.t850_c for s in slices], axis=0),
         t925=np.stack([s.t925_c for s in slices], axis=0),
+        rh925=np.stack([s.rh925_pct if s.rh925_pct is not None else nan_like for s in slices], axis=0),
+        u10=np.stack([s.u10_ms if s.u10_ms is not None else nan_like for s in slices], axis=0),
+        v10=np.stack([s.v10_ms if s.v10_ms is not None else nan_like for s in slices], axis=0),
         t2m=np.stack([s.t2m_c if s.t2m_c is not None else nan_like for s in slices], axis=0),
         tmax=np.stack([s.tmax_c if s.tmax_c is not None else nan_like for s in slices], axis=0),
         tmin=np.stack([s.tmin_c if s.tmin_c is not None else nan_like for s in slices], axis=0),
@@ -319,9 +333,13 @@ def _load_cached_slices(cache_file: Path, cycle_utc: datetime) -> list[GridSlice
     lats = z["lats"]
     lons = z["lons"]
     has_sfc = "t2m" in z
+    has_mw = "rh925" in z
     slices: list[GridSlice] = []
     for idx, fhr in enumerate(z["lead_hours"]):
         fhr_int = int(fhr)
+        rh925 = z["rh925"][idx] if has_mw and not np.all(np.isnan(z["rh925"][idx])) else None
+        u10 = z["u10"][idx] if has_mw and not np.all(np.isnan(z["u10"][idx])) else None
+        v10 = z["v10"][idx] if has_mw and not np.all(np.isnan(z["v10"][idx])) else None
         t2m = z["t2m"][idx] if has_sfc and not np.all(np.isnan(z["t2m"][idx])) else None
         tmax = z["tmax"][idx] if has_sfc and not np.all(np.isnan(z["tmax"][idx])) else None
         tmin = z["tmin"][idx] if has_sfc and not np.all(np.isnan(z["tmin"][idx])) else None
@@ -339,6 +357,9 @@ def _load_cached_slices(cache_file: Path, cycle_utc: datetime) -> list[GridSlice
                 temp_lons=lons,
                 t850_c=z["t850"][idx],
                 t925_c=z["t925"][idx],
+                rh925_pct=rh925,
+                u10_ms=u10,
+                v10_ms=v10,
                 t2m_c=t2m,
                 tmax_c=tmax,
                 tmin_c=tmin,

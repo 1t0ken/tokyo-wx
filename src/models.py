@@ -50,6 +50,10 @@ class GridSlice:
     temp_lons: np.ndarray      # 1D ascending longitudes
     t850_c: np.ndarray         # 2D [lat, lon] 850 hPa temp in °C
     t925_c: np.ndarray         # 2D [lat, lon] 925 hPa temp in °C
+    # Optional moisture & wind fields for Tw925 wet-bulb and Tokyo Bay vs N/NW wind adjustment
+    rh925_pct: np.ndarray | None = None
+    u10_ms: np.ndarray | None = None
+    v10_ms: np.ndarray | None = None
     # Optional surface fields (for GFS 7-day forecast: T2m/Tmax/Tmin/Cloud)
     t2m_c: np.ndarray | None = None
     tmax_c: np.ndarray | None = None
@@ -98,6 +102,10 @@ class MeshStepEvaluation:
     wards_new_snow_cm: float = 0.0
     wards_snow_depth_cm: float = 0.0
     all_tokyo_snow_depth_cm: float = 0.0
+    # Optional 925hPa RH & 10m wind at Tokyo point (for Tw925 + wind-direction snow model)
+    tokyo_rh925_pct: float | None = None
+    tokyo_u10_ms: float | None = None
+    tokyo_v10_ms: float | None = None
     # Optional surface forecast fields at Tokyo point (for 7-day forecast display only; NOT used in snow depth)
     tokyo_t2m_c: float | None = None
     tokyo_tmax_c: float | None = None
@@ -121,6 +129,12 @@ class MeshStepEvaluation:
             "new_snow_cm": round(self.tokyo_new_snow_cm, 2),
             "snow_depth_cm": round(self.tokyo_snow_depth_cm, 1),
         }
+        if self.tokyo_rh925_pct is not None:
+            pt_dict["rh925_pct"] = round(self.tokyo_rh925_pct, 1)
+        if self.tokyo_u10_ms is not None:
+            pt_dict["u10_ms"] = round(self.tokyo_u10_ms, 2)
+        if self.tokyo_v10_ms is not None:
+            pt_dict["v10_ms"] = round(self.tokyo_v10_ms, 2)
         if self.tokyo_t2m_c is not None:
             pt_dict["t2m_c"] = round(self.tokyo_t2m_c, 1)
         if self.tokyo_tmax_c is not None:

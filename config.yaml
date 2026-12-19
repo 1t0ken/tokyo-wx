@@ -86,11 +86,11 @@ snow_detection:
   # Minimum alert level that triggers external notifications (1=WATCH, 2=SNOW, 3=HEAVY_SNOW)
   notify_min_level: 1
 
-# Physical 48-hour snow depth estimation parameters (850T/925T lapse-rate calibrated, no T2m)
+# Physical snow depth estimation parameters (Tw925 wet-bulb + 850T stability + 10m wind direction, no T2m)
 snow_depth_model:
-  # Wet-adiabatic lapse warming from 925 hPa (~750m) down to ground (°C)
-  flatland_lapse_c: 3.15
-  tama_lapse_c: 2.35
+  # Wet-bulb lapse warming from 925 hPa Tw925 (~750m) down to ground in calm/neutral wind (°C)
+  flatland_lapse_c: 3.60
+  tama_lapse_c: 2.65
   # Cold-bias scenario shift (°C) for upper-bound potential estimate
   cold_shift_c: -1.0
   # Reference winter 850T - 925T difference (°C) & stability modulation weight
@@ -100,6 +100,11 @@ snow_depth_model:
   drag_start_mmh: 0.4
   drag_slope_c_per_mmh: 0.32
   drag_max_c: 1.0
+  # Tokyo Bay onshore warm inflow (E/SE) vs Kanto inland cold-air damming (N/NW) 10m wind adjustment
+  wind_warm_slope_c_per_ms: 0.18
+  wind_warm_max_c: 0.90
+  wind_cold_slope_c_per_ms: 0.12
+  wind_cold_max_c: 0.60
   # Virtual surface wet-bulb proxy rain/snow bounds (°C)
   rain_t_sfc_c: 2.2
   pure_snow_t_sfc_c: 0.0

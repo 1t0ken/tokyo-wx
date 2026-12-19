@@ -190,15 +190,22 @@ def evaluate_slice(slc: GridSlice, cfg: dict[str, Any]) -> MeshStepEvaluation:
     pt_t925 = float(t925_interp(query)[0])
     pt_level = classify_snow_level(pt_p, pt_t850, pt_t925, rules)
 
-    def _interp_opt(arr: np.ndarray | None) -> float | None:
+    def _interp_opt(arr: np.ndarray | None, prefer_precip_grid: bool = False) -> float | None:
         if arr is None:
             return None
+        if prefer_precip_grid and arr.shape == (len(slc.precip_lats), len(slc.precip_lons)):
+            g_lats, g_lons = slc.precip_lats, slc.precip_lons
+        else:
+            g_lats, g_lons = slc.temp_lats, slc.temp_lons
         fn = RegularGridInterpolator(
-            (slc.temp_lats, slc.temp_lons), arr, method="linear", bounds_error=False, fill_value=None
+            (g_lats, g_lons), arr, method="linear", bounds_error=False, fill_value=None
         )
         v = float(fn(query)[0])
         return None if np.isnan(v) else v
 
+    pt_rh925 = _interp_opt(slc.rh925_pct, prefer_precip_grid=False)
+    pt_u10 = _interp_opt(slc.u10_ms, prefer_precip_grid=True)
+    pt_v10 = _interp_opt(slc.v10_ms, prefer_precip_grid=True)
     pt_t2m = _interp_opt(slc.t2m_c)
     pt_tmax = _interp_opt(slc.tmax_c)
     pt_tmin = _interp_opt(slc.tmin_c)
@@ -257,6 +264,9 @@ def evaluate_slice(slc: GridSlice, cfg: dict[str, Any]) -> MeshStepEvaluation:
         all_tokyo_min_t925_c=a_925,
         all_tokyo_max_level=a_lvl,
         all_tokyo_snow_grid_ratio=a_ratio,
+        tokyo_rh925_pct=pt_rh925,
+        tokyo_u10_ms=pt_u10,
+        tokyo_v10_ms=pt_v10,
         tokyo_t2m_c=pt_t2m,
         tokyo_tmax_c=pt_tmax,
         tokyo_tmin_c=pt_tmin,
