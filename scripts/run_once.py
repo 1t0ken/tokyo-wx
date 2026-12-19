@@ -44,15 +44,18 @@ def main() -> int:
     )
 
     if args.json:
+        blended = report.get("blended") or {}
         print(json.dumps({
             "generated_at_utc": report["generated_at_utc"],
             "run_results": report["run_results"],
+            "blended_summary": blended.get("summary"),
+            "blended_regime": blended.get("regime_label"),
             "consensus": report["consensus"],
             "errors": report["errors"],
             "dashboard_html": report["dashboard_html"],
         }, ensure_ascii=False, indent=2))
     else:
-        print("\n=== Tokyo Snow Watch Summary ===")
+        print("\n=== Tokyo Snow Watch Summary (1-Week Range) ===")
         for m, res in report["run_results"].items():
             if res.get("error"):
                 print(f"  [{m.upper()}] ERROR: {res['error']}")
@@ -63,6 +66,15 @@ def main() -> int:
                     f"  [{m.upper()}] 更新完了 {res['cycle_id']} ({res['transition']}) | "
                     f"23区最大: {res['peak_wards_ja']} / 全域最大: {res['peak_all_tokyo_ja']}"
                 )
+        blended = report.get("blended")
+        if blended:
+            b48 = blended["summary"]["within_48h"]["tokyo_point"]
+            b7d = blended["summary"]["week_168h"]["tokyo_point"]
+            print(
+                f"  [BLENDED] {blended['regime_label']} | "
+                f"48hピーク: {b48['peak_depth_cm']:.1f}cm (低温ブレ {b48['cold_potential_cm']:.1f}cm) | "
+                f"1週間ピーク: {b7d['peak_depth_cm']:.1f}cm (低温ブレ {b7d['cold_potential_cm']:.1f}cm)"
+            )
         cons = report.get("consensus")
         if cons:
             print(

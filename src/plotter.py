@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -267,11 +267,15 @@ def render_weather_map(
     gl.ylabel_style = {"size": 8.5, "color": "#334155"}
 
     # Colorbar for precipitation
+    is_6h_step = (slc.model == "gfs" and slc.lead_hours > 48) or ("6h" in (slc.precip_note or ""))
+    step_span_ja = "6時間平均" if is_6h_step else "3時間平均"
+    step_span_short = "6h" if is_6h_step else "3h"
+
     cbar = fig.colorbar(
         cf, ax=ax, orientation="vertical", pad=0.02, shrink=0.78, aspect=26,
         ticks=PRECIP_LEVELS,
     )
-    cbar.set_label("降水量 (mm/h, 3時間平均)", fontsize=9.5, color="#1e293b")
+    cbar.set_label(f"降水量 (mm/h, {step_span_ja})", fontsize=9.5, color="#1e293b")
     cbar.ax.tick_params(labelsize=8.5)
 
     # Layer-aware legend
@@ -304,7 +308,7 @@ def render_weather_map(
     # Tokyo HUD Info Box (top-left)
     badge_bg = ev.all_tokyo_max_level.badge_color
     hud_lines = [
-        f"推定積雪(大手町): {ev.tokyo_snow_depth_cm:.1f} cm (+{ev.tokyo_new_snow_cm:.1f}cm/3h) | 23区最大: {ev.wards_snow_depth_cm:.1f} cm",
+        f"推定積雪(大手町): {ev.tokyo_snow_depth_cm:.1f} cm (+{ev.tokyo_new_snow_cm:.1f}cm/{step_span_short}) | 23区最大: {ev.wards_snow_depth_cm:.1f} cm",
         f"東京(大手町): 降水 {ev.tokyo_precip_mmh:.1f}mm/h | 850T {ev.tokyo_t850_c:+.1f}℃ | 925T {ev.tokyo_t925_c:+.1f}℃",
         f"23区メッシュ: 最大降水 {ev.wards_max_precip_mmh:.1f}mm/h | 最低850T {ev.wards_min_t850_c:+.1f}℃ | 最低925T {ev.wards_min_t925_c:+.1f}℃",
     ]
@@ -362,7 +366,7 @@ def create_animation_gif(frame_paths: list[Path], gif_path: str | Path, fps: int
 
 
 def render_model_meteogram(summary: ModelSummary, cfg: dict[str, Any], out_path: str | Path) -> Path:
-    """Render 48-hour Tokyo meteogram (precip + estimated snow depth + 850T/925T)."""
+    """Render Tokyo meteogram (48h for MSM, 1-week/168h for GFS) with precip, snow depth, and 850T/925T."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
 
@@ -375,29 +379,45 @@ def render_model_meteogram(summary: ModelSummary, cfg: dict[str, Any], out_path:
     t925_pt = [s.tokyo_t925_c for s in summary.steps]
     levels_all = [s.all_tokyo_max_level for s in summary.steps]
 
+    max_lead = max((s.lead_hours for s in summary.steps), default=48)
+    is_extended = max_lead > 60
+    horizon_label = f"1週間({max_lead}時間)" if is_extended else f"{max_lead}時間"
+
+    # Compute per-step display bar widths based on actual dt
+    step_dts: list[float] = []
+    for i in range(len(times_jst)):
+        if i == 0:
+            dt_h = (times_jst[1] - times_jst[0]).total_seconds() / 3600.0 if len(times_jst) > 1 else 3.0
+        else:
+            dt_h = (times_jst[i] - times_jst[i - 1]).total_seconds() / 3600.0
+        step_dts.append(max(1.5, dt_h))
+
     rules = cfg["snow_detection"]
     fig, (ax1, ax2) = plt.subplots(
-        2, 1, figsize=(10.5, 6.4), dpi=130, sharex=True,
+        2, 1, figsize=(11.8 if is_extended else 10.5, 6.5), dpi=130, sharex=True,
         gridspec_kw={"height_ratios": [1.1, 1.3]},
     )
 
     for idx, lvl in enumerate(levels_all):
         if lvl >= SnowLevel.WATCH:
-            t0 = times_jst[idx] - timedelta(hours=1.5)
-            t1 = times_jst[idx] + timedelta(hours=1.5)
+            half_h = step_dts[idx] * 0.5
+            t0 = times_jst[idx] - timedelta(hours=half_h)
+            t1 = times_jst[idx] + timedelta(hours=half_h)
             for ax in (ax1, ax2):
                 ax.axvspan(t0, t1, color=lvl.badge_color, alpha=0.14, zorder=0)
 
     # Panel 1: Precipitation bars (left axis) + Estimated Snow Depth (right axis)
-    bar_w = timedelta(hours=1.9)
-    ax1.bar(times_jst, p_wards, width=bar_w, color="#93c5fd", alpha=0.55, label="23区最大降水 (mm/h)", zorder=2)
-    ax1.bar(times_jst, p_pt, width=timedelta(hours=1.1), color="#2563eb", alpha=0.85, label="東京・大手町 降水 (mm/h)", zorder=3)
+    w_outer = [timedelta(hours=dt * 0.62) for dt in step_dts]
+    w_inner = [timedelta(hours=dt * 0.36) for dt in step_dts]
+    ax1.bar(times_jst, p_wards, width=w_outer, color="#93c5fd", alpha=0.55, label="23区最大降水 (mm/h)", zorder=2)
+    ax1.bar(times_jst, p_pt, width=w_inner, color="#2563eb", alpha=0.85, label="東京・大手町 降水 (mm/h)", zorder=3)
     ax1.set_ylabel("降水量 (mm/h)", fontsize=9.5, color="#1d4ed8")
     ax1.set_ylim(bottom=0, top=max(2.0, max(p_wards + [1.0]) * 1.28))
     ax1.grid(True, linestyle=":", alpha=0.5)
 
     ax1r = ax1.twinx()
-    ax1r.plot(times_jst, d_pt, marker="o", ms=4, lw=2.3, color="#be185d", label="都心 推定積雪深 (cm)", zorder=5)
+    ms_sz = 3.2 if is_extended else 4.0
+    ax1r.plot(times_jst, d_pt, marker="o", ms=ms_sz, lw=2.3, color="#be185d", label="都心 推定積雪深 (cm)", zorder=5)
     ax1r.plot(times_jst, d_wards, lw=1.5, ls="--", color="#f472b6", label="23区最大 推定積雪深 (cm)", zorder=4)
     max_d = max(d_wards + d_pt + [1.0])
     ax1r.set_ylabel("推定積雪深 (cm)", fontsize=9.5, color="#be185d")
@@ -405,7 +425,7 @@ def render_model_meteogram(summary: ModelSummary, cfg: dict[str, Any], out_path:
 
     h1, l1 = ax1.get_legend_handles_labels()
     h2, l2 = ax1r.get_legend_handles_labels()
-    ax1.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=8.0, ncol=2)
+    ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=8.0, ncol=2)
 
     pt_sd = (summary.snow_depth_summary or {}).get("tokyo_point", {})
     peak_cm = pt_sd.get("peak_depth_cm", 0.0)
@@ -414,23 +434,27 @@ def render_model_meteogram(summary: ModelSummary, cfg: dict[str, Any], out_path:
     model_label = "NOAA GFS (0.25°)" if summary.model == "gfs" else "気象庁 MSM"
     init_jst = summary.cycle_utc.astimezone(JST).strftime("%Y/%m/%d %H:%M JST")
     ax1.set_title(
-        f"{model_label} 東京48時間メテオグラム（初期値: {init_jst} | ピーク積雪: 都心 {peak_cm:.1f}cm / 低温ブレ上限 {cold_cm:.1f}cm / 約{dur_h}h）",
-        fontsize=10.0, fontweight="bold",
+        f"{model_label} 東京{horizon_label}メテオグラム（初期値: {init_jst} | ピーク積雪: 都心 {peak_cm:.1f}cm / 低温ブレ上限 {cold_cm:.1f}cm / 約{dur_h}h）",
+        fontsize=9.8, fontweight="bold",
     )
 
     # Panel 2: 850T & 925T
-    ax2.plot(times_jst, t850_pt, marker="o", ms=4.5, lw=2.2, color="#1d4ed8", label="850hPa 気温 (850T)")
-    ax2.plot(times_jst, t925_pt, marker="s", ms=4.2, lw=2.0, ls="--", color="#0d9488", label="925hPa 気温 (925T)")
+    ax2.plot(times_jst, t850_pt, marker="o", ms=ms_sz, lw=2.1, color="#1d4ed8", label="850hPa 気温 (850T)")
+    ax2.plot(times_jst, t925_pt, marker="s", ms=ms_sz, lw=1.9, ls="--", color="#0d9488", label="925hPa 気温 (925T)")
     ax2.axhline(float(rules["snow_t850_c"]), color="#1e3a8a", ls="-.", lw=1.1, alpha=0.85, label=f"850T 雪目安 ({rules['snow_t850_c']}℃)")
     ax2.axhline(float(rules["heavy_t850_c"]), color="#581c87", ls=":", lw=1.1, alpha=0.8, label=f"850T 強い寒気 ({rules['heavy_t850_c']}℃)")
     ax2.axhline(float(rules["snow_t925_c"]), color="#0f766e", ls="-.", lw=1.1, alpha=0.85, label=f"925T 雨雪境 ({rules['snow_t925_c']}℃)")
     ax2.set_ylabel("気温 (℃)", fontsize=9.5)
     ax2.set_xlabel("予報時刻 (JST)", fontsize=9.5)
     ax2.grid(True, linestyle=":", alpha=0.5)
-    ax2.legend(loc="best", fontsize=8.2, ncol=2)
+    ax2.legend(loc="best", fontsize=8.0, ncol=2)
 
-    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d\n%H時", tz=JST))
-    ax2.xaxis.set_major_locator(mdates.HourLocator(interval=6, tz=JST))
+    if is_extended:
+        ax2.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d\n%H時", tz=JST))
+        ax2.xaxis.set_major_locator(mdates.HourLocator(byhour=[0, 12], tz=JST))
+    else:
+        ax2.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d\n%H時", tz=JST))
+        ax2.xaxis.set_major_locator(mdates.HourLocator(interval=6, tz=JST))
 
     fig.tight_layout()
     fig.savefig(out_path, dpi=130)
@@ -442,8 +466,12 @@ def render_comparison_meteogram(
     summaries: dict[str, ModelSummary],
     cfg: dict[str, Any],
     out_path: str | Path,
+    blended: dict[str, Any] | None = None,
 ) -> Path | None:
-    """Overlay GFS and MSM precipitation, estimated snow depth, 850T, and 925T over Tokyo."""
+    """
+    Render the 1-week (168h) Tokyo meteogram emphasizing the weighted blended trajectory
+    (<=48h: MSM 70% : GFS 30%, >48h: GFS 100%) alongside thin MSM/GFS spread reference curves.
+    """
     if not summaries:
         return None
     out_path = Path(out_path)
@@ -451,65 +479,153 @@ def render_comparison_meteogram(
     rules = cfg["snow_detection"]
 
     fig, (ax1, ax2) = plt.subplots(
-        2, 1, figsize=(11.0, 6.8), dpi=130, sharex=True,
-        gridspec_kw={"height_ratios": [1.15, 1.35]},
+        2, 1, figsize=(12.2, 7.0), dpi=130, sharex=True,
+        gridspec_kw={"height_ratios": [1.18, 1.32]},
     )
-
-    styles = {
-        "gfs": {"color_p": "#60a5fa", "color_d": "#1d4ed8", "color_850": "#1d4ed8", "color_925": "#38bdf8", "offset": timedelta(minutes=-35), "name": "GFS"},
-        "msm": {"color_p": "#f472b6", "color_d": "#be185d", "color_850": "#be185d", "color_925": "#f59e0b", "offset": timedelta(minutes=+35), "name": "MSM"},
-    }
 
     ax1r = ax1.twinx()
     max_p = 1.5
     max_d = 3.0
-    title_parts = []
+
+    # 1. Draw regime shading & +48h cutoff divider if blended data is present
+    cutoff_jst: datetime | None = None
+    b_times: list[datetime] = []
+    if blended and blended.get("steps"):
+        b_steps = blended["steps"]
+        b_times = [
+            datetime.strptime(s["valid_utc"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc).astimezone(JST)
+            for s in b_steps
+        ]
+        cutoff_jst = (
+            datetime.strptime(blended["cutoff_utc"], "%Y-%m-%dT%H:%MZ")
+            .replace(tzinfo=timezone.utc)
+            .astimezone(JST)
+        )
+        t_start = b_times[0] - timedelta(hours=2)
+        t_end = b_times[-1] + timedelta(hours=4)
+
+        for ax in (ax1, ax2):
+            ax.axvspan(t_start, cutoff_jst, color="#fdf2f8", alpha=0.45, zorder=0)
+            ax.axvspan(cutoff_jst, t_end, color="#f0f9ff", alpha=0.45, zorder=0)
+            ax.axvline(cutoff_jst, color="#475569", ls="--", lw=1.6, alpha=0.85, zorder=4)
+
+        b_p = [float(s["tokyo_point"]["precip_mmh"]) for s in b_steps]
+        b_d = [float(s["tokyo_point"]["snow_depth_cm"]) for s in b_steps]
+        b_850 = [float(s["tokyo_point"]["t850_c"]) for s in b_steps]
+        b_925 = [float(s["tokyo_point"]["t925_c"]) for s in b_steps]
+        b_widths = [
+            timedelta(hours=max(1.8, (float(s.get("dt_hours") or 3.0)) * 0.58))
+            for s in b_steps
+        ]
+        b_colors = [
+            "#6366f1" if s.get("is_within_48h") else "#38bdf8"
+            for s in b_steps
+        ]
+        max_p = max(max_p, max(b_p + [0.0]))
+        max_d = max(max_d, max(b_d + [0.0]))
+
+        # Blended precipitation bars (violet <=48h, sky >48h)
+        ax1.bar(
+            b_times, b_p, width=b_widths, color=b_colors, alpha=0.55,
+            label="統合 都心降水 (mm/h: 紫〜48h / 水48h〜)", zorder=2,
+        )
+        # Bold blended snow depth trajectory
+        ax1r.plot(
+            b_times, b_d, marker="o", ms=3.5, lw=2.8, color="#be185d",
+            label="統合 推定積雪深 (cm: MSM70:GFS30→GFS100)", zorder=6,
+        )
+        # Bold blended 850T & 925T
+        ax2.plot(
+            b_times, b_850, marker="o", ms=3.2, lw=2.3, color="#1e3a8a",
+            label="統合 850T (実線)", zorder=5,
+        )
+        ax2.plot(
+            b_times, b_925, marker="^", ms=3.0, lw=2.0, ls="--", color="#0d9488",
+            label="統合 925T (破線)", zorder=5,
+        )
+
+    # 2. Overlay thin MSM / GFS individual reference lines for spread visibility
+    ref_styles = {
+        "msm": {"color_d": "#f472b6", "color_850": "#db2777", "name": "MSM単独 (0-48h)"},
+        "gfs": {"color_d": "#3b82f6", "color_850": "#60a5fa", "name": "GFS単独 (0-168h)"},
+    }
     for model_name, summary in sorted(summaries.items()):
-        st = styles.get(model_name, styles["gfs"])
+        st = ref_styles.get(model_name, ref_styles["gfs"])
         times = [s.valid_utc.astimezone(JST) for s in summary.steps]
-        p_vals = [s.tokyo_precip_mmh for s in summary.steps]
         d_vals = [s.tokyo_snow_depth_cm for s in summary.steps]
         t850 = [s.tokyo_t850_c for s in summary.steps]
-        t925 = [s.tokyo_t925_c for s in summary.steps]
+        p_vals = [s.tokyo_precip_mmh for s in summary.steps]
         max_p = max(max_p, max(p_vals + [0.0]))
         max_d = max(max_d, max(d_vals + [0.0]))
-        peak_cm = max(d_vals) if d_vals else 0.0
-        title_parts.append(f"{st['name']}ピーク:{peak_cm:.1f}cm")
 
-        ax1.bar(
-            [t + st["offset"] for t in times], p_vals,
-            width=timedelta(hours=1.1), color=st["color_p"], alpha=0.55,
-            label=f"{st['name']} 都心降水 (mm/h)",
-        )
+        if not (blended and blended.get("steps")):
+            ax1.bar(times, p_vals, width=timedelta(hours=1.5), alpha=0.4, label=f"{st['name']} 降水")
         ax1r.plot(
-            times, d_vals, marker="o", ms=4, lw=2.4, color=st["color_d"],
-            label=f"{st['name']} 推定積雪深 (cm)",
+            times, d_vals, lw=1.35, ls=":", color=st["color_d"], alpha=0.85,
+            label=f"{st['name']} 積雪深", zorder=4,
         )
-        ax2.plot(times, t850, marker="o", ms=4, lw=2.1, color=st["color_850"], label=f"{st['name']} 850T")
-        ax2.plot(times, t925, marker="^", ms=3.8, lw=1.7, ls="--", color=st["color_925"], label=f"{st['name']} 925T")
+        ax2.plot(
+            times, t850, lw=1.15, ls=":", color=st["color_850"], alpha=0.7,
+            label=f"{st['name']} 850T", zorder=3,
+        )
 
-    ax1.set_ylabel("降水量 (mm/h)", fontsize=9.5)
-    ax1.set_ylim(bottom=0, top=max_p * 1.3)
+    ax1.set_ylabel("降水量 (mm/h)", fontsize=9.5, color="#1e40af")
+    ax1.set_ylim(bottom=0, top=max_p * 1.32)
     ax1.grid(True, linestyle=":", alpha=0.5)
     ax1r.set_ylabel("推定積雪深 (cm)", fontsize=9.5, color="#be185d")
-    ax1r.set_ylim(bottom=0, top=max(5.0, max_d * 1.3))
+    ax1r.set_ylim(bottom=0, top=max(5.0, max_d * 1.32))
+
+    # Annotate the +48h regime boundary cleanly at the top of Panel 1
+    if cutoff_jst is not None:
+        y_top = ax1.get_ylim()[1]
+        ax1.text(
+            cutoff_jst - timedelta(hours=2.5), y_top * 0.94,
+            "← 〜48h: MSM 70% : GFS 30%",
+            ha="right", va="top", fontsize=8.4, fontweight="bold", color="#9d174d",
+            bbox=dict(boxstyle="round,pad=0.22", facecolor="#ffffff", edgecolor="#f472b6", alpha=0.9),
+            zorder=8,
+        )
+        ax1.text(
+            cutoff_jst + timedelta(hours=2.5), y_top * 0.94,
+            "48h以降: GFS 100% →",
+            ha="left", va="top", fontsize=8.4, fontweight="bold", color="#0369a1",
+            bbox=dict(boxstyle="round,pad=0.22", facecolor="#ffffff", edgecolor="#38bdf8", alpha=0.9),
+            zorder=8,
+        )
 
     h1, l1 = ax1.get_legend_handles_labels()
     h2, l2 = ax1r.get_legend_handles_labels()
-    ax1.legend(h1 + h2, l1 + l2, loc="upper left", fontsize=8.3, ncol=2)
-    ax1.set_title(
-        f"GFS vs MSM 東京(大手町) 48時間 降水・推定積雪深・上層気温  [{' / '.join(title_parts)}]",
-        fontsize=10.8, fontweight="bold",
-    )
+    ax1.legend(h1 + h2, l1 + l2, loc="upper right", fontsize=7.9, ncol=2, framealpha=0.92)
 
-    ax2.axhline(float(rules["snow_t850_c"]), color="#1e3a8a", ls="-.", lw=1.1, alpha=0.7, label=f"850T={rules['snow_t850_c']}℃")
-    ax2.axhline(float(rules["snow_t925_c"]), color="#0f766e", ls="-.", lw=1.1, alpha=0.7, label=f"925T={rules['snow_t925_c']}℃")
+    if blended and blended.get("summary"):
+        b48 = blended["summary"]["within_48h"]["tokyo_point"]
+        b7d = blended["summary"]["week_168h"]["tokyo_point"]
+        title_str = (
+            f"東京(大手町) 1週間（168h）統合メテオグラム  "
+            f"[48hピーク: {b48['peak_depth_cm']:.1f}cm (低温ブレ {b48['cold_potential_cm']:.1f}cm) / "
+            f"1週間ピーク: {b7d['peak_depth_cm']:.1f}cm]"
+        )
+    else:
+        title_str = "GFS / MSM 東京(大手町) 1週間 降水・推定積雪深・上層気温"
+    ax1.set_title(title_str, fontsize=10.5, fontweight="bold")
+
+    ax2.axhline(float(rules["snow_t850_c"]), color="#1e3a8a", ls="-.", lw=1.1, alpha=0.7, label=f"850T={rules['snow_t850_c']}℃ (雪目安)")
+    ax2.axhline(float(rules["snow_t925_c"]), color="#0f766e", ls="-.", lw=1.1, alpha=0.7, label=f"925T={rules['snow_t925_c']}℃ (雨雪境)")
     ax2.set_ylabel("気温 (℃)", fontsize=9.5)
     ax2.set_xlabel("予報時刻 (JST)", fontsize=9.5)
     ax2.grid(True, linestyle=":", alpha=0.5)
-    ax2.legend(loc="best", fontsize=8.2, ncol=3)
-    ax2.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d\n%H時", tz=JST))
-    ax2.xaxis.set_major_locator(mdates.HourLocator(interval=6, tz=JST))
+    ax2.legend(loc="lower right", fontsize=7.9, ncol=3, framealpha=0.92)
+
+    # Use crisp 12-hour ticks across 7 days
+    total_hours = 168
+    if b_times and len(b_times) >= 2:
+        total_hours = (b_times[-1] - b_times[0]).total_seconds() / 3600.0
+    if total_hours > 60:
+        ax2.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d\n%H時", tz=JST))
+        ax2.xaxis.set_major_locator(mdates.HourLocator(byhour=[0, 12], tz=JST))
+    else:
+        ax2.xaxis.set_major_formatter(mdates.DateFormatter("%m/%d\n%H時", tz=JST))
+        ax2.xaxis.set_major_locator(mdates.HourLocator(interval=6, tz=JST))
 
     fig.tight_layout()
     fig.savefig(out_path, dpi=130)

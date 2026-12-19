@@ -73,10 +73,17 @@ def _process_model(
         slices = fetch_msm_slices(latest_cycle, cfg, splice_cycle_utc=splice_cycle, use_cache=use_cache)
 
     fetched_at = datetime.now(timezone.utc)
-    model_out_dir = output_dir / model_name / cycle_id
+    model_root = output_dir / model_name
+    model_out_dir = model_root / cycle_id
     model_out_dir.mkdir(parents=True, exist_ok=True)
-    latest_dir = output_dir / model_name / "latest"
+    latest_dir = model_root / "latest"
     latest_dir.mkdir(parents=True, exist_ok=True)
+
+    # Remove older cycle directories so Pages artifacts and CI cache stay bounded
+    import shutil
+    for old_dir in model_root.iterdir():
+        if old_dir.is_dir() and old_dir.name not in ("latest", cycle_id):
+            shutil.rmtree(old_dir, ignore_errors=True)
 
     from .snow_depth import apply_snow_depth_estimates
 
@@ -116,7 +123,9 @@ def _process_model(
 
     gif_rel: str | None = None
     if cfg.get("plotting", {}).get("generate_gif", True) and frame_paths_t850:
-        gif_path = latest_dir / f"{model_name}_48h.gif"
+        max_lead = max((s.lead_hours for s in evaluations), default=48)
+        gif_name = f"{model_name}_{max_lead}h.gif"
+        gif_path = latest_dir / gif_name
         create_animation_gif(
             frame_paths_t850,
             gif_path,
@@ -223,7 +232,7 @@ def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
 
 
 def _compute_snow_depth_overview(summaries: dict[str, ModelSummary]) -> dict[str, Any]:
-    """Summarize 48h peak snow depth estimates and cold-bias potentials across models."""
+    """Summarize peak snow depth estimates and cold-bias potentials across models."""
     by_region: dict[str, Any] = {}
     for region_key in ("tokyo_point", "central_23wards", "tokyo_all"):
         vals = []
@@ -254,6 +263,7 @@ def run_pipeline(
     use_cache: bool = True,
 ) -> dict[str, Any]:
     """Run one cycle-check & dynamic generation pass for all configured models."""
+    from .blender import build_blended_forecast
     from .viewer import build_dashboard_html
 
     target_models = models or list(cfg["forecast"]["models"])
@@ -282,10 +292,12 @@ def run_pipeline(
     for m, d in all_summaries_dict.items():
         all_summaries_objs[m] = updated_summaries[m] if m in updated_summaries else _summary_from_dict(d)
 
+    blended = build_blended_forecast(all_summaries_objs, cfg) if all_summaries_objs else None
+
     comp_rel: str | None = None
     if all_summaries_objs:
         comp_path = output_dir / "comparison_meteogram.png"
-        render_comparison_meteogram(all_summaries_objs, cfg, comp_path)
+        render_comparison_meteogram(all_summaries_objs, cfg, comp_path, blended=blended)
         comp_rel = _rel_output_path(comp_path, output_dir)
 
     consensus = compute_cross_model_consensus(all_summaries_objs) if all_summaries_objs else None
@@ -303,12 +315,14 @@ def run_pipeline(
     report = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "project_name": cfg.get("project_name", "Tokyo Snow Watch"),
+        "forecast_config": cfg.get("forecast", {}),
         "thresholds": cfg["snow_detection"],
         "snow_depth_model": cfg.get("snow_depth_model", {}),
         "run_results": run_results,
         "errors": errors,
         "comparison_meteogram": comp_rel or existing_report.get("comparison_meteogram"),
         "consensus": consensus or existing_report.get("consensus"),
+        "blended": blended or existing_report.get("blended"),
         "snow_depth_overview": snow_depth_overview,
         "models": all_summaries_dict,
         "state": state.data,

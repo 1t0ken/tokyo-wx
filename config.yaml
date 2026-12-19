@@ -29,10 +29,16 @@ tokyo_mesh:
     lon_min: 138.95
     lon_max: 139.95
 
-# Forecast window & step
+# Forecast window & step (1-week range: 0-48h 3-hourly MSM 70%+GFS 30%, 48-168h 6-hourly GFS 100%)
 forecast:
-  horizon_hours: 48
+  horizon_hours: 168
+  msm_horizon_hours: 48
   step_hours: 3
+  extended_step_hours: 6
+  blend:
+    cutoff_hours: 48
+    msm_weight_within_cutoff: 0.70
+    gfs_weight_within_cutoff: 0.30
   models:
     - gfs
     - msm
@@ -115,7 +121,7 @@ snow_depth_model:
 
 # Plotting appearance
 plotting:
-  dpi: 130
+  dpi: 115
   figsize: [10.0, 8.2]
   generate_gif: true
   gif_fps: 2

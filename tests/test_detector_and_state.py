@@ -120,6 +120,88 @@ class TestSnowDetector(unittest.TestCase):
         self.assertEqual(summary["snow_duration_hours"], 9)
         self.assertLess(ests[4].snow_depth_cm, ests[3].snow_depth_cm)
 
+    def test_blended_7day_weighting_and_variable_dt(self) -> None:
+        from src.blender import build_blended_forecast
+        from src.models import MeshStepEvaluation
+
+        cycle = datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
+
+        def make_eval(lead_h: int, p: float, t8: float, t9: float) -> MeshStepEvaluation:
+            return MeshStepEvaluation(
+                valid_utc=cycle + timedelta(hours=lead_h),
+                lead_hours=lead_h,
+                tokyo_precip_mmh=p,
+                tokyo_t850_c=t8,
+                tokyo_t925_c=t9,
+                tokyo_level=SnowLevel.NONE,
+                wards_max_precip_mmh=p,
+                wards_min_t850_c=t8,
+                wards_min_t925_c=t9,
+                wards_max_level=SnowLevel.NONE,
+                wards_snow_grid_ratio=0.0,
+                all_tokyo_max_precip_mmh=p,
+                all_tokyo_min_t850_c=t8,
+                all_tokyo_min_t925_c=t9,
+                all_tokyo_max_level=SnowLevel.NONE,
+                all_tokyo_snow_grid_ratio=0.0,
+            )
+
+        # MSM covers 0..48h (3-hourly): snow peak at +24h..+30h
+        msm_steps = []
+        for h in range(0, 49, 3):
+            if 24 <= h <= 30:
+                msm_steps.append(make_eval(h, 2.0, -5.0, -3.0))
+            else:
+                msm_steps.append(make_eval(h, 0.0, 0.0, 2.0))
+
+        # GFS covers 0..48h (3-hourly) + 54..168h (6-hourly): weaker at +24..+30h, second snow event at +120..+126h
+        gfs_steps = []
+        for h in list(range(0, 49, 3)) + list(range(54, 169, 6)):
+            if 24 <= h <= 30:
+                gfs_steps.append(make_eval(h, 1.0, -4.0, -2.0))
+            elif 120 <= h <= 126:
+                gfs_steps.append(make_eval(h, 2.5, -6.0, -3.5))
+            else:
+                gfs_steps.append(make_eval(h, 0.0, 1.0, 3.0))
+
+        summaries = {
+            "msm": ModelSummary("msm", cycle, cycle, msm_steps),
+            "gfs": ModelSummary("gfs", cycle, cycle, gfs_steps),
+        }
+        blended = build_blended_forecast(summaries, self.cfg)
+        self.assertIsNotNone(blended)
+        assert blended is not None
+
+        self.assertEqual(blended["cutoff_hours"], 48)
+        self.assertEqual(blended["horizon_hours"], 168)
+        self.assertEqual(len(blended["steps"]), 37)  # 17 (0..48h @3h) + 20 (54..168h @6h)
+
+        # Check exact 70/30 weighting at +24h
+        step_24 = next(s for s in blended["steps"] if s["lead_hours"] == 24)
+        self.assertTrue(step_24["is_within_48h"])
+        self.assertEqual(step_24["w_msm"], 0.7)
+        self.assertEqual(step_24["w_gfs"], 0.3)
+        self.assertAlmostEqual(step_24["tokyo_point"]["precip_mmh"], 0.7 * 2.0 + 0.3 * 1.0, places=2)
+        self.assertAlmostEqual(step_24["tokyo_point"]["t850_c"], 0.7 * (-5.0) + 0.3 * (-4.0), places=2)
+        self.assertAlmostEqual(step_24["tokyo_point"]["t925_c"], 0.7 * (-3.0) + 0.3 * (-2.0), places=2)
+
+        # Check exact 100% GFS & 6h dt at +120h
+        step_120 = next(s for s in blended["steps"] if s["lead_hours"] == 120)
+        self.assertFalse(step_120["is_within_48h"])
+        self.assertEqual(step_120["w_msm"], 0.0)
+        self.assertEqual(step_120["w_gfs"], 1.0)
+        self.assertEqual(step_120["dt_hours"], 6.0)
+        self.assertAlmostEqual(step_120["tokyo_point"]["precip_mmh"], 2.5, places=2)
+        self.assertGreater(step_120["tokyo_point"]["new_snow_cm"], 10.0)
+
+        # Both 48h and after-48h windows detect snow accurately
+        self.assertGreater(blended["summary"]["within_48h"]["tokyo_point"]["peak_depth_cm"], 5.0)
+        self.assertTrue(blended["summary"]["after_48h"]["tokyo_point"]["has_new_snow"])
+        self.assertGreater(
+            blended["summary"]["week_168h"]["tokyo_point"]["peak_depth_cm"],
+            blended["summary"]["within_48h"]["tokyo_point"]["peak_depth_cm"],
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

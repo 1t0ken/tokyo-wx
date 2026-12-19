@@ -36,14 +36,17 @@ def format_alert_message(
     pt_dur = pt_sd.get("snow_duration_hours", 0)
     w_peak = w_sd.get("peak_depth_cm", 0.0)
 
+    max_lead = max((s.lead_hours for s in summary.steps), default=48)
+    horizon_label = "向こう1週間（168時間）" if max_lead >= 120 else f"向こう{max_lead}時間"
+
     lines = [
         f"❄️ [Tokyo Snow Watch] {model_upper} 更新検知 ({transition})",
         f"初期時刻: {summary.cycle_id} ({cycle_jst})",
-        f"向こう48時間 ピーク時推定総積雪（850T/925T高度差補正）: 都心 {pt_peak:.1f} cm（低温ブレ上限 {pt_cold:.1f} cm / 降雪約{pt_dur}時間） | 23区最大 {w_peak:.1f} cm",
+        f"{horizon_label} ピーク時推定総積雪（850T/925T高度差補正）: 都心 {pt_peak:.1f} cm（低温ブレ上限 {pt_cold:.1f} cm / 降雪約{pt_dur}時間） | 23区最大 {w_peak:.1f} cm",
     ]
     if snow_steps:
-        lines.append("降雪シグナル対象時刻 (直近48時間):")
-        for s in snow_steps[:10]:
+        lines.append(f"降雪シグナル対象時刻 ({horizon_label}):")
+        for s in snow_steps[:12]:
             v_jst = s.valid_utc.astimezone(JST).strftime("%m/%d %H:%M JST")
             lines.append(
                 f"  - +{s.lead_hours:02d}h ({v_jst}): "
@@ -51,7 +54,7 @@ def format_alert_message(
                 f"[降水 {s.tokyo_precip_mmh:.1f}mm/h, 850T {s.tokyo_t850_c:.1f}℃, 925T {s.tokyo_t925_c:.1f}℃]"
             )
     else:
-        lines.append("直近48時間において東京メッシュでの降雪シグナルはなし。")
+        lines.append(f"{horizon_label}において東京メッシュでの降雪シグナルはなし。")
     return "\n".join(lines)
 
 

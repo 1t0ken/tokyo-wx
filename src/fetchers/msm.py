@@ -55,7 +55,7 @@ def find_latest_msm_cycle(cfg: dict[str, Any]) -> tuple[datetime, datetime | Non
     base_url = msm_cfg["rish_base_url"].rstrip("/")
     timeout = int(msm_cfg.get("timeout_sec", 45))
     splice_enabled = bool(msm_cfg.get("splice_to_48h", True))
-    horizon = int(cfg["forecast"]["horizon_hours"])
+    horizon = int(cfg["forecast"].get("msm_horizon_hours", 48))
 
     now = datetime.now(timezone.utc)
     all_cycles: dict[str, set[tuple[str, str]]] = {}
@@ -276,8 +276,8 @@ def fetch_msm_slices(
     msm_cfg = cfg["sources"]["msm"]
     base_url = msm_cfg["rish_base_url"].rstrip("/")
     timeout = int(msm_cfg.get("timeout_sec", 45))
-    horizon = int(cfg["forecast"]["horizon_hours"])
-    step = int(cfg["forecast"]["step_hours"])
+    horizon = int(cfg["forecast"].get("msm_horizon_hours", 48))
+    step = int(cfg["forecast"].get("step_hours", 3))
     region = cfg["map_region"]
     bounds = (
         float(region["lat_min"]) - 0.5,

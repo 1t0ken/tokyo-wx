@@ -176,12 +176,14 @@ def _fetch_gfs_step(
 
 
 def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool = True) -> list[GridSlice]:
-    """Fetch 0..horizon_hours (3-hourly) GFS slices for the Kanto region."""
+    """Fetch 0..horizon_hours GFS slices (3-hourly to 48h, 6-hourly beyond 48h)."""
     gfs_cfg = cfg["sources"]["gfs"]
     base_url = gfs_cfg["aws_base_url"].rstrip("/")
     timeout = int(gfs_cfg.get("timeout_sec", 30))
     horizon = int(cfg["forecast"]["horizon_hours"])
-    step = int(cfg["forecast"]["step_hours"])
+    short_cutoff = min(horizon, int(cfg["forecast"].get("msm_horizon_hours", 48)))
+    step_short = int(cfg["forecast"].get("step_hours", 3))
+    step_ext = int(cfg["forecast"].get("extended_step_hours", 6))
     region = cfg["map_region"]
     # Add 1° margin so isotherms render smoothly right up to the map frame
     bounds = (
@@ -193,17 +195,21 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
 
     cycle_id = cycle_utc.strftime("%Y%m%d_%H%MZ")
     cache_dir = Path(cfg["paths"]["data_dir"]) / "cache" / "gfs"
-    cache_file = cache_dir / f"{cycle_id}_h{horizon}.npz"
+    cache_file = cache_dir / f"{cycle_id}_h{horizon}_s{step_short}_{step_ext}.npz"
 
     if use_cache and cache_file.exists():
         logger.info("Loading cached GFS slices from %s", cache_file)
         return _load_cached_slices(cache_file, cycle_utc)
 
-    fhrs = list(range(0, horizon + 1, step))
+    fhrs = list(range(0, short_cutoff + 1, step_short))
+    if horizon > short_cutoff:
+        first_ext = ((short_cutoff // step_ext) + 1) * step_ext
+        fhrs.extend(range(first_ext, horizon + 1, step_ext))
+
     raw_steps: dict[int, dict[str, Any]] = {}
 
-    logger.info("Fetching GFS %s (%d steps via S3 byte-range)...", cycle_id, len(fhrs))
-    with ThreadPoolExecutor(max_workers=6) as pool:
+    logger.info("Fetching GFS %s (%d steps up to +%dh via S3 byte-range)...", cycle_id, len(fhrs), horizon)
+    with ThreadPoolExecutor(max_workers=8) as pool:
         futures = {
             pool.submit(_fetch_gfs_step, base_url, cycle_utc, fhr, bounds, timeout): fhr
             for fhr in fhrs
@@ -212,7 +218,7 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
             fhr = futures[fut]
             raw_steps[fhr] = fut.result()
 
-    # Convert GFS APCP/PRATE into exact 3-hourly mean mm/h
+    # Convert GFS APCP/PRATE into exact mm/h (3h mean within 48h, 6h mean beyond 48h)
     slices: list[GridSlice] = []
     prev_3h_acc: np.ndarray | None = None
 
@@ -226,17 +232,19 @@ def fetch_gfs_slices(cycle_utc: datetime, cfg: dict[str, Any], use_cache: bool =
         kind = d["precip_kind"]
 
         if kind == "prate":
-            # kg m^-2 s^-1 -> mm/h
             precip_mmh = np.maximum(0.0, raw_p * 3600.0)
             prev_3h_acc = None
             note = "PRATE instantaneous (mm/h)"
+        elif fhr > short_cutoff:
+            # 6-hourly extended steps directly have exact 6-hour accumulation buckets
+            precip_mmh = np.maximum(0.0, raw_p) / 6.0
+            prev_3h_acc = None
+            note = f"APCP {fhr-6}-{fhr}h mean (mm/h)"
         elif fhr % 6 == 3:
-            # 3-hour accumulation (e.g. 0-3h, 6-9h)
             prev_3h_acc = np.maximum(0.0, raw_p)
             precip_mmh = prev_3h_acc / 3.0
             note = f"APCP {fhr-3}-{fhr}h mean (mm/h)"
         else:
-            # 6-hour accumulation (e.g. 0-6h, 6-12h) -> subtract previous 3h bucket
             if prev_3h_acc is not None:
                 diff_3h = np.maximum(0.0, raw_p - prev_3h_acc)
                 precip_mmh = diff_3h / 3.0

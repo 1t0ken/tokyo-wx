@@ -92,16 +92,22 @@ def estimate_step_snowfall(
 
 def simulate_snowpack_series(
     series: list[tuple[float, float, float]],
-    dt_hours: float,
+    dt_hours: float | list[float],
     params: dict[str, Any],
     lapse_c: float | None = None,
 ) -> tuple[list[SnowStepEstimate], dict[str, Any]]:
     """
-    Simulate 48-hour snowpack depth trajectory for a list of (precip_mmh, t850_c, t925_c).
+    Simulate snowpack depth trajectory for a list of (precip_mmh, t850_c, t925_c).
+    Accepts either fixed dt_hours or per-step dt_hours list (supporting 3h -> 6h step changes).
     Also computes physical cold-bias upper potential (lapse_c + cold_shift_c).
     """
     base_lapse = float(lapse_c if lapse_c is not None else params.get("flatland_lapse_c", 3.15))
     cold_shift = float(params.get("cold_shift_c", -1.0))
+
+    def _step_dt(idx: int) -> float:
+        if isinstance(dt_hours, list):
+            return float(dt_hours[idx]) if idx < len(dt_hours) else 3.0
+        return 0.0 if idx == 0 else float(dt_hours)
 
     def _run(run_lapse: float) -> tuple[list[SnowStepEstimate], float, int, float, float]:
         depth = 0.0
@@ -112,15 +118,15 @@ def simulate_snowpack_series(
         estimates: list[SnowStepEstimate] = []
 
         for idx, (p, t8, t9) in enumerate(series):
-            step_dt = 0.0 if idx == 0 else dt_hours
+            step_dt = _step_dt(idx)
             t_sfc, f_snow, slr, new_snow, melt_cm, compact_3h = estimate_step_snowfall(
                 p, t8, t9, step_dt, params, lapse_c=run_lapse
             )
             if step_dt > 0:
-                compact_factor = max(0.0, 1.0 - compact_3h * (step_dt / 3.0))
+                compact_factor = max(0.0, (1.0 - compact_3h) ** (step_dt / 3.0))
                 depth = max(0.0, depth * compact_factor - melt_cm + new_snow)
                 cum_snow += new_snow
-                if new_snow >= 0.3:
+                if new_snow >= 0.3 * (step_dt / 3.0):
                     snow_hours += step_dt
 
             if depth > peak_depth:
@@ -158,21 +164,28 @@ def apply_snow_depth_estimates(
     cfg: dict[str, Any],
 ) -> dict[str, Any]:
     """
-    Compute 48-hour snowpack trajectories for Tokyo point (flatland), 23-wards mesh (flatland),
-    and All-Tokyo mesh (with Tama elevation lapse adjustment).
+    Compute snowpack trajectories for Tokyo point (flatland), 23-wards mesh (flatland),
+    and All-Tokyo mesh (with Tama elevation lapse adjustment) using actual step dt_hours.
     """
     params = cfg.get("snow_depth_model", {})
-    dt_hours = float(cfg.get("forecast", {}).get("step_hours", 3))
     flat_lapse = float(params.get("flatland_lapse_c", 3.15))
     tama_lapse = float(params.get("tama_lapse_c", 2.35))
+
+    dt_list: list[float] = []
+    for idx, s in enumerate(steps):
+        if idx == 0:
+            dt_list.append(0.0)
+        else:
+            dt_h = max(0.0, (s.valid_utc - steps[idx - 1].valid_utc).total_seconds() / 3600.0)
+            dt_list.append(dt_h)
 
     pt_series = [(s.tokyo_precip_mmh, s.tokyo_t850_c, s.tokyo_t925_c) for s in steps]
     w_series = [(s.wards_max_precip_mmh, s.wards_min_t850_c, s.wards_min_t925_c) for s in steps]
     a_series = [(s.all_tokyo_max_precip_mmh, s.all_tokyo_min_t850_c, s.all_tokyo_min_t925_c) for s in steps]
 
-    pt_est, pt_sum = simulate_snowpack_series(pt_series, dt_hours, params, lapse_c=flat_lapse)
-    w_est, w_sum = simulate_snowpack_series(w_series, dt_hours, params, lapse_c=flat_lapse)
-    a_est, a_sum = simulate_snowpack_series(a_series, dt_hours, params, lapse_c=tama_lapse)
+    pt_est, pt_sum = simulate_snowpack_series(pt_series, dt_list, params, lapse_c=flat_lapse)
+    w_est, w_sum = simulate_snowpack_series(w_series, dt_list, params, lapse_c=flat_lapse)
+    a_est, a_sum = simulate_snowpack_series(a_series, dt_list, params, lapse_c=tama_lapse)
 
     for idx, step in enumerate(steps):
         step.tokyo_snow_fraction = pt_est[idx].snow_fraction
