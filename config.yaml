@@ -22,12 +22,6 @@ watch_points:
     lon: 139.75
     lapse_c: 3.60
     wind_scale: 1.0
-  totsuka_hodogaya:
-    label: "戸塚・保土ケ谷(70m)"
-    lat: 35.435
-    lon: 139.565
-    lapse_c: 2.70
-    wind_scale: 0.5
 
 # Target mesh bounding boxes for snowfall detection
 tokyo_mesh:

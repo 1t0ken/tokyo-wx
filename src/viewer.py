@@ -297,7 +297,15 @@ function fmtMDHM(iso) {{
   return `${{mm}}/${{dd}} ${{hh}}:${{mi}}`;
 }}
 
-document.getElementById('updated-at').textContent = `更新 ${{fmtMDHM(DATA.generated_at_utc)}} JST`;
+function fmtCycle(cid) {{
+  // "YYYYMMDD_HHMMZ" -> "MM/DD HH時" (JST)
+  const m = /^(\\d{{4}})(\\d{{2}})(\\d{{2}})_(\\d{{2}})(\\d{{2}})Z$/.exec(cid || '');
+  if (!m) return '-';
+  const j = toJST(`${{m[1]}}-${{m[2]}}-${{m[3]}}T${{m[4]}}:${{m[5]}}:00Z`);
+  return `${{String(j.getUTCMonth() + 1).padStart(2, '0')}}/${{String(j.getUTCDate()).padStart(2, '0')}} ${{String(j.getUTCHours()).padStart(2, '0')}}時`;
+}}
+document.getElementById('updated-at').textContent =
+  `更新 ${{fmtMDHM(DATA.generated_at_utc)}} JST ・ 初期値 MSM ${{fmtCycle(DATA.msm_cycle_id)}} / GFS ${{fmtCycle(DATA.gfs_cycle_id)}}`;
 
 // Location switcher setup
 const locOrder = DATA.location_order || Object.keys(DATA.locations || {{}});

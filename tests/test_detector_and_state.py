@@ -368,7 +368,15 @@ class TestSnowDetector(unittest.TestCase):
             "gfs": ModelSummary("gfs", cycle, cycle, [dummy_eval], point_steps=point_steps),
         }
 
-        locs = build_locations_forecasts(summaries, self.cfg)
+        cfg = dict(self.cfg)
+        cfg["watch_points"] = {
+            **(self.cfg.get("watch_points") or {}),
+            "totsuka_hodogaya": {
+                "label": "戸塚・保土ケ谷(70m)", "lat": 35.435, "lon": 139.565,
+                "lapse_c": 2.70, "wind_scale": 0.5,
+            },
+        }
+        locs = build_locations_forecasts(summaries, cfg)
         self.assertIn("tokyo", locs)
         self.assertIn("totsuka_hodogaya", locs)
         tok_peak = locs["tokyo"]["hourly_48h"]["peak_depth_cm"]
