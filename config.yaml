@@ -80,32 +80,38 @@ snow_detection:
   # Minimum alert level that triggers external notifications (1=WATCH, 2=SNOW, 3=HEAVY_SNOW)
   notify_min_level: 1
 
-# Physical 48-hour snow depth estimation parameters (independent model calculation)
+# Physical 48-hour snow depth estimation parameters (850T/925T lapse-rate calibrated, no T2m)
 snow_depth_model:
-  # Effective low-level temperature weighting: T_eff = w925*T925 + w850*(T850 + 3.0)
-  w925: 0.65
-  w850: 0.35
-  # Rain/snow transition bounds on T_eff (°C)
-  rain_t_eff_c: 1.0
-  pure_snow_t_eff_c: -1.2
-  # Evaporative/melting cooling shift (°C) when precipitation >= heavy_cool_mmh
-  heavy_cool_mmh: 2.0
-  heavy_cool_shift_c: -0.3
-  # Snow-to-Liquid Ratio (cm/mm): clip(slr_base + slr_slope * (-T_eff), slr_min, slr_max)
-  slr_base_cm_per_mm: 0.75
+  # Wet-adiabatic lapse warming from 925 hPa (~750m) down to ground (°C)
+  flatland_lapse_c: 3.15
+  tama_lapse_c: 2.35
+  # Cold-bias scenario shift (°C) for upper-bound potential estimate
+  cold_shift_c: -1.0
+  # Reference winter 850T - 925T difference (°C) & stability modulation weight
+  ref_850_925_diff_c: -2.5
+  upper_stability_weight: 0.25
+  # Precipitation evaporative/melting cooling drag (°C)
+  drag_start_mmh: 0.4
+  drag_slope_c_per_mmh: 0.32
+  drag_max_c: 1.0
+  # Virtual surface wet-bulb proxy rain/snow bounds (°C)
+  rain_t_sfc_c: 2.2
+  pure_snow_t_sfc_c: 0.0
+  # Wet-to-dry Snow-to-Liquid Ratio (cm/mm): clip(slr_base - slr_slope * T_sfc, slr_min, slr_max)
+  slr_base_cm_per_mm: 0.92
   slr_slope_per_c: 0.16
-  slr_min: 0.50
-  slr_max: 1.50
-  # Settling / compaction fraction per 3-hour step
-  compaction_per_3h: 0.04
-  # Melt coefficients (urban Kanto surface)
-  melt_t925_threshold_c: -0.5
-  melt_cm_per_h_per_c: 0.45
-  rain_melt_cm_per_mm: 0.35
-  ground_heat_melt_cm_per_h: 0.08
-  # Uncertainty spread multiplier for low/high estimate range
-  range_low_factor: 0.70
-  range_high_factor: 1.30
+  slr_min: 0.45
+  slr_max: 1.45
+  # Settling / compaction per 3-hour step (wet vs cold snow)
+  wet_compaction_per_3h: 0.08
+  dry_compaction_per_3h: 0.04
+  # Melt coefficients on virtual surface proxy T_sfc
+  melt_t_sfc_threshold_c: 1.5
+  melt_cm_per_h_per_c: 0.35
+  rain_melt_f_snow_cutoff: 0.40
+  rain_melt_cm_per_mm: 0.25
+  ground_heat_t_sfc_c: 0.5
+  ground_heat_melt_cm_per_h: 0.06
 
 # Plotting appearance
 plotting:

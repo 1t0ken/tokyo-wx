@@ -218,8 +218,9 @@ const wOv = ov.central_23wards || null;
 const aOv = ov.tokyo_all || null;
 
 if (ptOv) {{
+  const coldMean = (ptOv.mean_cold_potential_cm != null ? ptOv.mean_cold_potential_cm : ptOv.max_peak_cm).toFixed(1);
   document.getElementById('header-peak-pill').innerHTML =
-    `<span class="peak-pill">48hピーク推定総積雪（都心平均）: ${{ptOv.mean_peak_cm.toFixed(1)}} cm</span>`;
+    `<span class="peak-pill">48hピーク推定総積雪（都心平均）: ${{ptOv.mean_peak_cm.toFixed(1)}} cm（低温ブレ上限 ${{coldMean}} cm）</span>`;
 }}
 
 const cardsEl = document.getElementById('summary-cards');
@@ -228,15 +229,16 @@ const cardParts = [];
 if (ptOv) {{
   const gVal = ptOv.per_model && ptOv.per_model.gfs ? ptOv.per_model.gfs.peak_depth_cm.toFixed(1) : '-';
   const mVal = ptOv.per_model && ptOv.per_model.msm ? ptOv.per_model.msm.peak_depth_cm.toFixed(1) : '-';
+  const coldMean = (ptOv.mean_cold_potential_cm != null ? ptOv.mean_cold_potential_cm : ptOv.max_peak_cm).toFixed(1);
   const wMax = wOv ? wOv.max_peak_cm.toFixed(1) : '-';
   const aMax = aOv ? aOv.max_peak_cm.toFixed(1) : '-';
   cardParts.push(`
     <div class="card card-hero">
-      <div class="card-title">向こう48時間 ピーク時推定総積雪（2モデル統合・独自試算）</div>
-      <div class="card-val">${{ptOv.mean_peak_cm.toFixed(1)}}<span class="card-unit">cm（都心平均）</span></div>
+      <div class="card-title">向こう48時間 ピーク時推定総積雪（2モデル統合・都心平地）</div>
+      <div class="card-val">${{ptOv.mean_peak_cm.toFixed(1)}}<span class="card-unit">cm（低温ブレ上限 ${{coldMean}}cm）</span></div>
       <div class="sub" style="margin-top:6px; color:#cbd5e1;">
-        モデル幅: MSM <strong>${{mVal}}cm</strong> / GFS <strong>${{gVal}}cm</strong><br/>
-        23区メッシュ最大: <strong>${{wMax}}cm</strong> / 多摩含む全域最大: <strong>${{aMax}}cm</strong>
+        モデル別: MSM <strong>${{mVal}}cm</strong> / GFS <strong>${{gVal}}cm</strong><br/>
+        23区最大: <strong>${{wMax}}cm</strong> / 多摩含む全域(標高補正): <strong>${{aMax}}cm</strong>
       </div>
     </div>
   `);
@@ -245,14 +247,15 @@ if (ptOv) {{
 for (const m of ['msm', 'gfs']) {{
   const md = models[m];
   if (!md) continue;
-  const sd = (md.snow_depth_summary && md.snow_depth_summary.tokyo_point) || {{ peak_depth_cm: 0, peak_range_low_cm: 0, peak_range_high_cm: 0, snow_duration_hours: 0, peak_valid_utc: null }};
+  const sd = (md.snow_depth_summary && md.snow_depth_summary.tokyo_point) || {{ peak_depth_cm: 0, cold_potential_cm: 0, snow_duration_hours: 0, peak_valid_utc: null }};
   const sdW = (md.snow_depth_summary && md.snow_depth_summary.central_23wards) || {{ peak_depth_cm: 0 }};
+  const coldCm = sd.cold_potential_cm != null ? sd.cold_potential_cm : (sd.peak_range_high_cm || 0);
   const label = m === 'msm' ? '気象庁 MSM 48hピーク積雪' : 'NOAA GFS 48hピーク積雪';
   const peakTimeStr = sd.peak_valid_utc ? fmtJST(sd.peak_valid_utc).replace(' JST', '') : '積雪なし';
   cardParts.push(`
     <div class="card">
       <div class="card-title">${{label}}</div>
-      <div class="card-val">${{sd.peak_depth_cm.toFixed(1)}}<span class="card-unit">cm（目安 ${{sd.peak_range_low_cm.toFixed(0)}}〜${{sd.peak_range_high_cm.toFixed(0)}}cm）</span></div>
+      <div class="card-val">${{sd.peak_depth_cm.toFixed(1)}}<span class="card-unit">cm（低温ブレ上限 ${{coldCm.toFixed(1)}}cm）</span></div>
       <div class="sub" style="margin-top:6px;">
         ピーク時刻: <strong>${{peakTimeStr}}</strong> / 降雪時間: 約<strong>${{sd.snow_duration_hours}}時間</strong><br/>
         23区最大: ${{sdW.peak_depth_cm.toFixed(1)}}cm / 初期値: ${{md.cycle_id}}
@@ -263,11 +266,10 @@ for (const m of ['msm', 'gfs']) {{
 
 cardParts.push(`
   <div class="card">
-    <div class="card-title">積雪推定ロジック（独自試算）</div>
+    <div class="card-title">積雪推定ロジック（850T/925T高度差補正・T2m不使用）</div>
     <div class="sub" style="margin-top:6px; color:var(--fg);">
-      ・雪割合: 925T(65%) + 850T(35%) 合成指標で雨/みぞれ/雪を連続判定<br/>
-      ・雪比(SLR): 気温に応じ 0.5〜1.5 cm/mm（湿雪〜乾雪）<br/>
-      ・圧密(-4%/3h)・高温/雨/地熱融解を3時間毎に積算しピーク深を算出
+      ・不安定なモデル地上気温(T2m)は使わず、925T(約750m)からの湿潤断熱減率(+3.15℃)＋850T安定度＋降水冷却引きずりで仮想地上温度を推定<br/>
+      ・湿雪圧密(-8%/3h)・融解を積算し、下層-1℃ブレ時の上限値も併記
     </div>
   </div>
 `);

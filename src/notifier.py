@@ -32,15 +32,14 @@ def format_alert_message(
     pt_sd = (summary.snow_depth_summary or {}).get("tokyo_point", {})
     w_sd = (summary.snow_depth_summary or {}).get("central_23wards", {})
     pt_peak = pt_sd.get("peak_depth_cm", 0.0)
-    pt_lo = pt_sd.get("peak_range_low_cm", 0.0)
-    pt_hi = pt_sd.get("peak_range_high_cm", 0.0)
+    pt_cold = pt_sd.get("cold_potential_cm", pt_sd.get("peak_range_high_cm", 0.0))
     pt_dur = pt_sd.get("snow_duration_hours", 0)
     w_peak = w_sd.get("peak_depth_cm", 0.0)
 
     lines = [
         f"❄️ [Tokyo Snow Watch] {model_upper} 更新検知 ({transition})",
         f"初期時刻: {summary.cycle_id} ({cycle_jst})",
-        f"向こう48時間 ピーク時推定総積雪（独自試算）: 都心 {pt_peak:.1f} cm（目安 {pt_lo:.0f}〜{pt_hi:.0f} cm / 降雪約{pt_dur}時間） | 23区最大 {w_peak:.1f} cm",
+        f"向こう48時間 ピーク時推定総積雪（850T/925T高度差補正）: 都心 {pt_peak:.1f} cm（低温ブレ上限 {pt_cold:.1f} cm / 降雪約{pt_dur}時間） | 23区最大 {w_peak:.1f} cm",
     ]
     if snow_steps:
         lines.append("降雪シグナル対象時刻 (直近48時間):")

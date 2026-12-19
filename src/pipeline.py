@@ -223,21 +223,25 @@ def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
 
 
 def _compute_snow_depth_overview(summaries: dict[str, ModelSummary]) -> dict[str, Any]:
-    """Summarize 48h peak snow depth estimates across available models."""
+    """Summarize 48h peak snow depth estimates and cold-bias potentials across models."""
     by_region: dict[str, Any] = {}
     for region_key in ("tokyo_point", "central_23wards", "tokyo_all"):
         vals = []
+        cold_vals = []
         per_model = {}
         for m, s in sorted(summaries.items()):
             sd = (s.snow_depth_summary or {}).get(region_key)
             if sd:
                 vals.append(float(sd["peak_depth_cm"]))
+                cold_vals.append(float(sd.get("cold_potential_cm", sd["peak_depth_cm"])))
                 per_model[m] = sd
         if vals:
             by_region[region_key] = {
                 "mean_peak_cm": round(sum(vals) / len(vals), 1),
                 "min_peak_cm": round(min(vals), 1),
                 "max_peak_cm": round(max(vals), 1),
+                "mean_cold_potential_cm": round(sum(cold_vals) / len(cold_vals), 1),
+                "max_cold_potential_cm": round(max(cold_vals), 1),
                 "per_model": per_model,
             }
     return by_region

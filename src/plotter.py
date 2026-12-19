@@ -409,14 +409,13 @@ def render_model_meteogram(summary: ModelSummary, cfg: dict[str, Any], out_path:
 
     pt_sd = (summary.snow_depth_summary or {}).get("tokyo_point", {})
     peak_cm = pt_sd.get("peak_depth_cm", 0.0)
-    peak_lo = pt_sd.get("peak_range_low_cm", 0.0)
-    peak_hi = pt_sd.get("peak_range_high_cm", 0.0)
+    cold_cm = pt_sd.get("cold_potential_cm", pt_sd.get("peak_range_high_cm", 0.0))
     dur_h = pt_sd.get("snow_duration_hours", 0)
     model_label = "NOAA GFS (0.25°)" if summary.model == "gfs" else "気象庁 MSM"
     init_jst = summary.cycle_utc.astimezone(JST).strftime("%Y/%m/%d %H:%M JST")
     ax1.set_title(
-        f"{model_label} 東京48時間メテオグラム（初期値: {init_jst} | ピーク推定積雪: 都心 {peak_cm:.1f}cm [{peak_lo:.0f}〜{peak_hi:.0f}cm] / 降雪約{dur_h}時間）",
-        fontsize=10.2, fontweight="bold",
+        f"{model_label} 東京48時間メテオグラム（初期値: {init_jst} | ピーク積雪: 都心 {peak_cm:.1f}cm / 低温ブレ上限 {cold_cm:.1f}cm / 約{dur_h}h）",
+        fontsize=10.0, fontweight="bold",
     )
 
     # Panel 2: 850T & 925T
