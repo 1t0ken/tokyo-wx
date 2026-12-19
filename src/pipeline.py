@@ -79,21 +79,44 @@ def _process_model(
     latest_dir.mkdir(parents=True, exist_ok=True)
 
     evaluations = []
-    frame_paths: list[Path] = []
+    render_tasks: list[tuple[GridSlice, Any, Path, str]] = []
+    frame_paths_t850: list[Path] = []
+    layers = ("t850", "t925", "both")
+
     for slc in slices:
         ev = evaluate_slice(slc, cfg)
-        fname = f"{model_name}_{cycle_id}_f{slc.lead_hours:03d}.png"
-        img_path = model_out_dir / fname
-        render_weather_map(slc, ev, cfg, img_path)
-        ev.map_image = _rel_output_path(img_path, output_dir)
+        for layer in layers:
+            fname = f"{model_name}_{cycle_id}_f{slc.lead_hours:03d}_{layer}.png"
+            img_path = model_out_dir / fname
+            ev.map_images[layer] = _rel_output_path(img_path, output_dir) or ""
+            render_tasks.append((slc, ev, img_path, layer))
+            if layer == "t850":
+                frame_paths_t850.append(img_path)
+        ev.map_image = ev.map_images["t850"]
         evaluations.append(ev)
-        frame_paths.append(img_path)
+
+    # Render maps in parallel across CPU cores for speed
+    from concurrent.futures import ProcessPoolExecutor
+    import os
+    max_workers = min(4, max(1, os.cpu_count() or 2))
+    # Pre-warm Cartopy shapefile downloads in main process before forking
+    if render_tasks:
+        first_slc, first_ev, first_path, first_layer = render_tasks[0]
+        render_weather_map(first_slc, first_ev, cfg, first_path, temp_layer=first_layer)
+    if len(render_tasks) > 1:
+        with ProcessPoolExecutor(max_workers=max_workers) as pool:
+            futs = [
+                pool.submit(render_weather_map, slc, ev, cfg, img_path, layer)
+                for slc, ev, img_path, layer in render_tasks[1:]
+            ]
+            for fut in futs:
+                fut.result()
 
     gif_rel: str | None = None
-    if cfg.get("plotting", {}).get("generate_gif", True) and frame_paths:
+    if cfg.get("plotting", {}).get("generate_gif", True) and frame_paths_t850:
         gif_path = latest_dir / f"{model_name}_48h.gif"
         create_animation_gif(
-            frame_paths,
+            frame_paths_t850,
             gif_path,
             fps=int(cfg["plotting"].get("gif_fps", 2)),
         )
@@ -175,6 +198,7 @@ def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
                 spliced_from_cycle=s.get("spliced_from_cycle"),
                 reason=s.get("reason", ""),
                 map_image=s.get("map_image"),
+                map_images=s.get("map_images", {}),
             )
         )
     return ModelSummary(

@@ -27,6 +27,7 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
       --fg: #f1f5f9;
       --muted: #94a3b8;
       --accent: #38bdf8;
+      --teal: #14b8a6;
       --snow: #818cf8;
       --heavy: #f472b6;
       --ok: #34d399;
@@ -62,14 +63,28 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     .lvl-1 {{ background: #0369a1; color: #e0f2fe; }}
     .lvl-2 {{ background: #4f46e5; color: #eef2ff; }}
     .lvl-3 {{ background: #be185d; color: #fdf2f8; }}
-    .tabs {{ display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }}
-    .tab-btn {{
+    .toolbar-row {{
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+      gap: 10px; margin-bottom: 12px;
+    }}
+    .tabs, .layer-switch {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
+    .tab-btn, .layer-btn {{
       background: var(--surface); color: var(--fg); border: 1px solid var(--border);
-      padding: 7px 14px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 600;
+      padding: 7px 13px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 600;
+      transition: background 0.12s, border-color 0.12s;
     }}
     .tab-btn.active {{ background: #0284c7; border-color: #38bdf8; color: #fff; }}
+    .layer-group {{
+      display: inline-flex; align-items: center; gap: 4px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 10px; padding: 3px;
+    }}
+    .layer-label {{ font-size: 12px; color: var(--muted); padding: 0 6px; }}
+    .layer-btn {{ border: none; padding: 5px 11px; border-radius: 7px; font-size: 12.5px; }}
+    .layer-btn.active[data-layer="t850"] {{ background: #1d4ed8; color: #fff; }}
+    .layer-btn.active[data-layer="t925"] {{ background: #0d9488; color: #fff; }}
+    .layer-btn.active[data-layer="both"] {{ background: #6d28d9; color: #fff; }}
     .controls {{
-      display: flex; flex-wrap: wrap; align-items: center; gap: 12px;
+      display: flex; flex-wrap: wrap; align-items: center; gap: 10px;
       background: var(--surface); border: 1px solid var(--border); border-radius: 10px;
       padding: 10px 14px; margin-bottom: 14px;
     }}
@@ -108,11 +123,20 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
 
   <div class="grid-cards" id="summary-cards"></div>
 
-  <div class="tabs" id="view-tabs">
-    <button class="tab-btn active" data-mode="split">GFS / MSM 並列比較</button>
-    <button class="tab-btn" data-mode="msm">気象庁 MSM (5km/10km)</button>
-    <button class="tab-btn" data-mode="gfs">NOAA GFS (0.25°)</button>
-    <button class="tab-btn" data-mode="meteogram">48時間メテオグラム</button>
+  <div class="toolbar-row">
+    <div class="tabs" id="view-tabs">
+      <button class="tab-btn active" data-mode="split">GFS / MSM 並列比較</button>
+      <button class="tab-btn" data-mode="msm">気象庁 MSM (5km/10km)</button>
+      <button class="tab-btn" data-mode="gfs">NOAA GFS (0.25°)</button>
+      <button class="tab-btn" data-mode="meteogram">48時間メテオグラム</button>
+    </div>
+
+    <div class="layer-group" id="layer-bar" title="キーボード 1 / 2 / 3 でも切替可能">
+      <span class="layer-label">気温線:</span>
+      <button class="layer-btn active" data-layer="t850">850hPa (850T)</button>
+      <button class="layer-btn" data-layer="t925">925hPa (925T)</button>
+      <button class="layer-btn" data-layer="both">両方重ね</button>
+    </div>
   </div>
 
   <div class="controls" id="slider-bar">
@@ -120,7 +144,8 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     <button class="btn" id="prev-btn">◀ -3h</button>
     <input type="range" id="time-slider" min="0" max="0" value="0" />
     <button class="btn" id="next-btn">+3h ▶</button>
-    <span id="time-label" style="font-family:monospace; font-weight:700; min-width:170px; text-align:right;"></span>
+    <button class="btn" id="peak-btn" style="display:none;">❄️ 降雪ピーク</button>
+    <span id="time-label" style="font-family:monospace; font-weight:700; min-width:165px; text-align:right;"></span>
   </div>
 
   <div id="main-stage"></div>
@@ -176,7 +201,6 @@ const cons = REPORT.consensus || {{ max_any_level: 0, max_any_ja: 'データな�
 document.getElementById('consensus-badge').innerHTML =
   `総合最大リスク: ${{badgeHTML(cons.max_any_level, cons.max_any_ja)}}`;
 
-// Summary cards
 const cardsEl = document.getElementById('summary-cards');
 const models = REPORT.models || {{}};
 const cardParts = [];
@@ -208,19 +232,11 @@ cardParts.push(`
 `);
 cardsEl.innerHTML = cardParts.join('');
 
-// Build unified sorted valid_utc timeline
 const timeSet = new Set();
 for (const m of Object.keys(models)) {{
   for (const s of models[m].steps || []) timeSet.add(s.valid_utc);
 }}
 const timeline = Array.from(timeSet).sort();
-
-let currentMode = 'split';
-let currentIdx = 0;
-let playTimer = null;
-
-const slider = document.getElementById('time-slider');
-slider.max = Math.max(0, timeline.length - 1);
 
 function findStep(modelName, validIso) {{
   const md = models[modelName];
@@ -228,11 +244,51 @@ function findStep(modelName, validIso) {{
   return (md.steps || []).find(s => s.valid_utc === validIso) || null;
 }}
 
+// Auto-detect peak snowfall index so users immediately see the most critical time step
+let peakIdx = 0;
+let bestScore = -1;
+timeline.forEach((iso, idx) => {{
+  let score = 0;
+  for (const m of ['msm', 'gfs']) {{
+    const s = findStep(m, iso);
+    if (s) {{
+      score += s.central_23wards.max_level * 10 + s.tokyo_all.max_level * 4 + Math.min(3, s.tokyo_point.precip_mmh);
+    }}
+  }}
+  if (score > bestScore && score >= 4) {{
+    bestScore = score;
+    peakIdx = idx;
+  }}
+}});
+
+let currentMode = 'split';
+let currentLayer = 't850';
+let currentIdx = bestScore >= 4 ? peakIdx : 0;
+let playTimer = null;
+
+const slider = document.getElementById('time-slider');
+slider.max = Math.max(0, timeline.length - 1);
+if (bestScore >= 4) {{
+  const peakBtn = document.getElementById('peak-btn');
+  peakBtn.style.display = 'inline-block';
+  peakBtn.textContent = `❄️ 降雪ピーク (${{fmtJST(timeline[peakIdx]).replace(' JST', '')}})`;
+  peakBtn.addEventListener('click', () => window.jumpTo(peakIdx));
+}}
+
+function resolveStepImage(step, layer) {{
+  if (!step) return null;
+  if (step.map_images && step.map_images[layer]) return step.map_images[layer];
+  return step.map_image || null;
+}}
+
 function renderStage() {{
   const stage = document.getElementById('main-stage');
   const sliderBar = document.getElementById('slider-bar');
+  const layerBar = document.getElementById('layer-bar');
+
   if (currentMode === 'meteogram') {{
     sliderBar.style.display = 'none';
+    layerBar.style.display = 'none';
     const blocks = [];
     if (REPORT.comparison_meteogram) {{
       blocks.push(`<div class="map-box"><img src="${{REPORT.comparison_meteogram}}" alt="Comparison Meteogram" /></div>`);
@@ -247,6 +303,7 @@ function renderStage() {{
   }}
 
   sliderBar.style.display = 'flex';
+  layerBar.style.display = 'inline-flex';
   const validIso = timeline[currentIdx] || '';
   document.getElementById('time-label').textContent = validIso ? fmtJST(validIso) : '-';
   slider.value = currentIdx;
@@ -256,14 +313,16 @@ function renderStage() {{
     const s = findStep(m, validIso);
     const md = models[m];
     const title = m === 'msm' ? '気象庁 MSM' : 'NOAA GFS 0.25°';
-    if (!s || !s.map_image) {{
+    const imgSrc = resolveStepImage(s, currentLayer);
+    if (!s || !imgSrc) {{
       return `<div class="card"><div class="card-title">${{title}}</div><p class="sub">対象時刻 (${{fmtJST(validIso)}}) のデータなし</p></div>`;
     }}
+    const layerTag = currentLayer === 't850' ? '850T' : (currentLayer === 't925' ? '925T' : '850T+925T');
     return `
       <div class="map-box">
-        <img src="${{s.map_image}}" alt="${{title}} ${{validIso}}" />
+        <img src="${{imgSrc}}" alt="${{title}} ${{layerTag}} ${{validIso}}" />
         <div class="map-meta">
-          <span><strong>${{title}}</strong> (${{md.cycle_id}}, +${{s.lead_hours}}h)</span>
+          <span><strong>${{title}}</strong> (${{md.cycle_id}}, +${{s.lead_hours}}h / ${{layerTag}})</span>
           <span>東京: 降水 ${{s.tokyo_point.precip_mmh}}mm/h / 850T ${{s.tokyo_point.t850_c}}℃ / 925T ${{s.tokyo_point.t925_c}}℃</span>
           <span>${{badgeHTML(s.tokyo_all.max_level, s.tokyo_all.max_level_ja)}}</span>
         </div>
@@ -301,6 +360,12 @@ function renderTable(activeIso) {{
   tbody.innerHTML = rows.join('');
 }}
 
+function setLayer(layer) {{
+  currentLayer = layer;
+  document.querySelectorAll('.layer-btn').forEach(b => b.classList.toggle('active', b.dataset.layer === layer));
+  renderStage();
+}}
+
 window.jumpTo = function(idx) {{
   currentIdx = idx;
   if (currentMode === 'meteogram') {{
@@ -316,6 +381,10 @@ document.querySelectorAll('.tab-btn').forEach(btn => {{
     document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('active', b === btn));
     renderStage();
   }});
+}});
+
+document.querySelectorAll('.layer-btn').forEach(btn => {{
+  btn.addEventListener('click', () => setLayer(btn.dataset.layer));
 }});
 
 slider.addEventListener('input', e => {{
@@ -343,6 +412,21 @@ document.getElementById('play-btn').addEventListener('click', () => {{
       currentIdx = (currentIdx + 1) % Math.max(1, timeline.length);
       renderStage();
     }}, 700);
+  }}
+}});
+
+// Keyboard shortcuts: 1=850T, 2=925T, 3=Both, Left/Right=-3h/+3h
+document.addEventListener('keydown', e => {{
+  if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
+  if (e.key === '1') setLayer('t850');
+  else if (e.key === '2') setLayer('t925');
+  else if (e.key === '3') setLayer('both');
+  else if (e.key === 'ArrowLeft') {{
+    currentIdx = (currentIdx - 1 + timeline.length) % Math.max(1, timeline.length);
+    renderStage();
+  }} else if (e.key === 'ArrowRight') {{
+    currentIdx = (currentIdx + 1) % Math.max(1, timeline.length);
+    renderStage();
   }}
 }});
 

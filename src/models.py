@@ -89,6 +89,7 @@ class MeshStepEvaluation:
     spliced_from_cycle: str | None = None
     reason: str = ""
     map_image: str | None = None
+    map_images: dict[str, str] = field(default_factory=dict)
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -123,6 +124,7 @@ class MeshStepEvaluation:
             "spliced_from_cycle": self.spliced_from_cycle,
             "reason": self.reason,
             "map_image": self.map_image,
+            "map_images": self.map_images,
         }
 
 

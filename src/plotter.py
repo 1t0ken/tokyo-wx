@@ -57,10 +57,16 @@ def render_weather_map(
     ev: MeshStepEvaluation,
     cfg: dict[str, Any],
     out_path: str | Path,
+    temp_layer: str = "both",
 ) -> Path:
-    """Render one weather map PNG with precip shading, 850T solid & 925T dashed isotherms."""
+    """Render one weather map PNG with precip shading and 850T, 925T, or both isotherms."""
     out_path = Path(out_path)
     out_path.parent.mkdir(parents=True, exist_ok=True)
+    if temp_layer not in ("t850", "t925", "both"):
+        raise ValueError(f"Unsupported temp_layer: {temp_layer}")
+
+    show_850 = temp_layer in ("t850", "both")
+    show_925 = temp_layer in ("t925", "both")
 
     region = cfg["map_region"]
     plot_cfg = cfg["plotting"]
@@ -125,66 +131,98 @@ def render_weather_map(
             zorder=5,
         )
 
-    # 3. 850 hPa Temperature Isotherms (SOLID lines)
     tlon2d, tlat2d = np.meshgrid(slc.temp_lons, slc.temp_lats)
-    warm_850 = [v for v in t850_levels if v > 0]
-    zero_850 = [0]
-    cold_850 = [v for v in t850_levels if v < 0 and v not in (-3, -6)]
 
-    if warm_850:
-        cs_850_w = ax.contour(
-            tlon2d, tlat2d, slc.t850_c, levels=warm_850,
-            colors="#dc2626", linewidths=1.0, linestyles="solid", transform=proj, zorder=6,
+    # 3. 850 hPa Temperature Isotherms (SOLID lines)
+    if show_850:
+        warm_850 = [v for v in t850_levels if v > 0]
+        cold_850 = [v for v in t850_levels if v < 0 and v not in (-3, -6)]
+        lbl_prefix = "850:" if temp_layer == "both" else ""
+
+        if warm_850:
+            cs_850_w = ax.contour(
+                tlon2d, tlat2d, slc.t850_c, levels=warm_850,
+                colors="#dc2626", linewidths=1.1, linestyles="solid", transform=proj, zorder=6,
+            )
+            ax.clabel(cs_850_w, inline=True, fontsize=8.5, fmt="%.0f°", colors="#b91c1c")
+
+        cs_850_0 = ax.contour(
+            tlon2d, tlat2d, slc.t850_c, levels=[0.0],
+            colors="#991b1b", linewidths=1.7, linestyles="solid", transform=proj, zorder=6,
         )
-        ax.clabel(cs_850_w, inline=True, fontsize=8, fmt="%.0f°", colors="#b91c1c")
+        ax.clabel(cs_850_0, inline=True, fontsize=9, fmt=f"{lbl_prefix}0°", colors="#991b1b")
 
-    cs_850_0 = ax.contour(
-        tlon2d, tlat2d, slc.t850_c, levels=zero_850,
-        colors="#991b1b", linewidths=1.5, linestyles="solid", transform=proj, zorder=6,
-    )
-    ax.clabel(cs_850_0, inline=True, fontsize=8.5, fmt="850:0°", colors="#991b1b")
+        if cold_850:
+            cs_850_c = ax.contour(
+                tlon2d, tlat2d, slc.t850_c, levels=cold_850,
+                colors="#1d4ed8", linewidths=1.2, linestyles="solid", transform=proj, zorder=6,
+            )
+            ax.clabel(cs_850_c, inline=True, fontsize=8.5, fmt="%.0f°", colors="#1e40af")
 
-    if cold_850:
-        cs_850_c = ax.contour(
-            tlon2d, tlat2d, slc.t850_c, levels=cold_850,
-            colors="#1d4ed8", linewidths=1.1, linestyles="solid", transform=proj, zorder=6,
+        # Key snow threshold 850T = -3°C and -6°C (bold solid!)
+        cs_850_m3 = ax.contour(
+            tlon2d, tlat2d, slc.t850_c, levels=[-3.0],
+            colors="#1e3a8a", linewidths=2.5, linestyles="solid", transform=proj, zorder=7,
         )
-        ax.clabel(cs_850_c, inline=True, fontsize=8, fmt="%.0f°", colors="#1e40af")
+        ax.clabel(cs_850_m3, inline=True, fontsize=9.5, fmt=f"{lbl_prefix}-3°", colors="#1e3a8a")
 
-    # Key snow threshold 850T = -3°C and -6°C (bold solid!)
-    cs_850_m3 = ax.contour(
-        tlon2d, tlat2d, slc.t850_c, levels=[-3.0],
-        colors="#1e3a8a", linewidths=2.4, linestyles="solid", transform=proj, zorder=7,
-    )
-    ax.clabel(cs_850_m3, inline=True, fontsize=9, fmt="850:-3°", colors="#1e3a8a")
-
-    cs_850_m6 = ax.contour(
-        tlon2d, tlat2d, slc.t850_c, levels=[-6.0],
-        colors="#581c87", linewidths=2.6, linestyles="solid", transform=proj, zorder=7,
-    )
-    ax.clabel(cs_850_m6, inline=True, fontsize=9, fmt="850:-6°", colors="#581c87")
-
-    # 4. 925 hPa Temperature Isotherms (DASHED lines)
-    other_925 = [v for v in t925_levels if v not in (0, -1.5)]
-    if other_925:
-        cs_925_o = ax.contour(
-            tlon2d, tlat2d, slc.t925_c, levels=other_925,
-            colors="#0f766e", linewidths=0.95, linestyles="dashed", alpha=0.85, transform=proj, zorder=6,
+        cs_850_m6 = ax.contour(
+            tlon2d, tlat2d, slc.t850_c, levels=[-6.0],
+            colors="#581c87", linewidths=2.7, linestyles="solid", transform=proj, zorder=7,
         )
-        ax.clabel(cs_925_o, inline=True, fontsize=7.5, fmt="%.0f°", colors="#115e59")
+        ax.clabel(cs_850_m6, inline=True, fontsize=9.5, fmt=f"{lbl_prefix}-6°", colors="#581c87")
 
-    # Key rain/snow boundary 925T = 0°C and -1.5°C (bold dashed/dotted!)
-    cs_925_0 = ax.contour(
-        tlon2d, tlat2d, slc.t925_c, levels=[0.0],
-        colors="#0d9488", linewidths=2.2, linestyles="dashed", transform=proj, zorder=7,
-    )
-    ax.clabel(cs_925_0, inline=True, fontsize=8.5, fmt="925:0°", colors="#0f766e")
+    # 4. 925 hPa Temperature Isotherms (SOLID when standalone, DASHED when overlaid with 850T)
+    if show_925:
+        is_only_925 = temp_layer == "t925"
+        ls_base = "solid" if is_only_925 else "dashed"
+        ls_m15 = "dashed" if is_only_925 else "dotted"
+        lbl_prefix = "" if is_only_925 else "925:"
 
-    cs_925_m15 = ax.contour(
-        tlon2d, tlat2d, slc.t925_c, levels=[-1.5],
-        colors="#0369a1", linewidths=2.0, linestyles="dotted", transform=proj, zorder=7,
-    )
-    ax.clabel(cs_925_m15, inline=True, fontsize=8.5, fmt="925:-1.5°", colors="#0369a1")
+        warm_925 = [v for v in t925_levels if v > 0]
+        cold_925 = [v for v in t925_levels if v < 0 and v not in (-1.5, -3.0)]
+
+        if warm_925:
+            cs_925_w = ax.contour(
+                tlon2d, tlat2d, slc.t925_c, levels=warm_925,
+                colors="#ea580c" if is_only_925 else "#0f766e",
+                linewidths=1.1 if is_only_925 else 0.95,
+                linestyles=ls_base, alpha=0.9, transform=proj, zorder=6,
+            )
+            ax.clabel(cs_925_w, inline=True, fontsize=8.5 if is_only_925 else 7.5, fmt="%.0f°",
+                      colors="#c2410c" if is_only_925 else "#115e59")
+
+        if cold_925:
+            cs_925_c = ax.contour(
+                tlon2d, tlat2d, slc.t925_c, levels=cold_925,
+                colors="#0369a1" if is_only_925 else "#0f766e",
+                linewidths=1.15 if is_only_925 else 0.95,
+                linestyles=ls_base, alpha=0.9, transform=proj, zorder=6,
+            )
+            ax.clabel(cs_925_c, inline=True, fontsize=8.5 if is_only_925 else 7.5, fmt="%.0f°",
+                      colors="#0369a1" if is_only_925 else "#115e59")
+
+        # Key rain/snow boundary 925T = 0°C, -1.5°C, and -3°C
+        cs_925_0 = ax.contour(
+            tlon2d, tlat2d, slc.t925_c, levels=[0.0],
+            colors="#0d9488", linewidths=2.5 if is_only_925 else 2.2,
+            linestyles=ls_base, transform=proj, zorder=7,
+        )
+        ax.clabel(cs_925_0, inline=True, fontsize=9.2, fmt=f"{lbl_prefix}0°", colors="#0f766e")
+
+        cs_925_m15 = ax.contour(
+            tlon2d, tlat2d, slc.t925_c, levels=[-1.5],
+            colors="#0284c7", linewidths=2.2 if is_only_925 else 2.0,
+            linestyles=ls_m15, transform=proj, zorder=7,
+        )
+        ax.clabel(cs_925_m15, inline=True, fontsize=9.0, fmt=f"{lbl_prefix}-1.5°", colors="#0369a1")
+
+        cs_925_m3 = ax.contour(
+            tlon2d, tlat2d, slc.t925_c, levels=[-3.0],
+            colors="#1e3a8a", linewidths=2.4 if is_only_925 else 1.4,
+            linestyles=ls_base, transform=proj, zorder=7,
+        )
+        ax.clabel(cs_925_m3, inline=True, fontsize=9.0 if is_only_925 else 7.8, fmt=f"{lbl_prefix}-3°", colors="#1e3a8a")
 
     # 5. Tokyo Mesh box & Central Tokyo marker
     t_all = cfg["tokyo_mesh"]["tokyo_all"]
@@ -236,15 +274,27 @@ def render_weather_map(
     cbar.set_label("降水量 (mm/h, 3時間平均)", fontsize=9.5, color="#1e293b")
     cbar.ax.tick_params(labelsize=8.5)
 
-    # Legend for isotherms
-    legend_handles = [
-        plt.Line2D([0], [0], color="#dc2626", lw=1.2, ls="-", label="850T > 0℃ (実線)"),
-        plt.Line2D([0], [0], color="#1e3a8a", lw=2.4, ls="-", label="850T = -3℃ (雪目安)"),
-        plt.Line2D([0], [0], color="#581c87", lw=2.6, ls="-", label="850T = -6℃ (大雪目安)"),
-        plt.Line2D([0], [0], color="#0d9488", lw=2.2, ls="--", label="925T = 0℃ (破線・雨雪境)"),
-        plt.Line2D([0], [0], color="#0369a1", lw=2.0, ls=":", label="925T = -1.5℃ (破線)"),
-        mpatches.Patch(facecolor="#c7d2fe", edgecolor="#4f46e5", alpha=0.5, hatch="///", label="降雪域 (青:可能性/紫:雪/桃:大雪)"),
-    ]
+    # Layer-aware legend
+    legend_handles = []
+    if show_850:
+        legend_handles.extend([
+            plt.Line2D([0], [0], color="#dc2626", lw=1.3, ls="-", label="850T > 0℃ (実線)"),
+            plt.Line2D([0], [0], color="#1e3a8a", lw=2.5, ls="-", label="850T = -3℃ (平地雪目安)"),
+            plt.Line2D([0], [0], color="#581c87", lw=2.7, ls="-", label="850T = -6℃ (大雪目安)"),
+        ])
+    if show_925:
+        ls925 = "-" if temp_layer == "t925" else "--"
+        ls925_m15 = "--" if temp_layer == "t925" else ":"
+        if temp_layer == "t925":
+            legend_handles.append(plt.Line2D([0], [0], color="#ea580c", lw=1.3, ls="-", label="925T > 0℃"))
+        legend_handles.extend([
+            plt.Line2D([0], [0], color="#0d9488", lw=2.4, ls=ls925, label="925T = 0℃ (雨雪境)"),
+            plt.Line2D([0], [0], color="#0284c7", lw=2.1, ls=ls925_m15, label="925T = -1.5℃ (雪濃厚)"),
+            plt.Line2D([0], [0], color="#1e3a8a", lw=2.3, ls=ls925, label="925T = -3℃ (強い下層寒気)"),
+        ])
+    legend_handles.append(
+        mpatches.Patch(facecolor="#c7d2fe", edgecolor="#4f46e5", alpha=0.5, hatch="///", label="降雪域 (青:可能性/紫:雪/桃:大雪)")
+    )
     leg = ax.legend(
         handles=legend_handles, loc="lower right", fontsize=8,
         frameon=True, facecolor="#ffffff", framealpha=0.95, edgecolor="#cbd5e1",
@@ -268,13 +318,18 @@ def render_weather_map(
 
     # Title
     model_title = "NOAA GFS (0.25°)" if slc.model == "gfs" else "気象庁 MSM (降水5km / 上層10km)"
+    layer_title = {
+        "t850": "降水・850hPa気温 (850T)",
+        "t925": "降水・925hPa気温 (925T)",
+        "both": "降水・850T/925T 重ね表示",
+    }[temp_layer]
     init_jst = slc.cycle_utc.astimezone(JST).strftime("%Y/%m/%d %H:%M JST")
     valid_jst = slc.valid_utc.astimezone(JST).strftime("%Y/%m/%d %H:%M JST")
     valid_utc_str = slc.valid_utc.astimezone(timezone.utc).strftime("%m/%d %HZ")
     splice_note = f" [>{39}hは {slc.spliced_from_cycle} 補完]" if slc.spliced_from_cycle else ""
 
     ax.set_title(
-        f"{model_title}  降水・850hPa/925hPa気温天気図（東京・関東）{splice_note}\n"
+        f"{model_title}  {layer_title} 天気図（東京・関東）{splice_note}\n"
         f"対象時刻: {valid_jst} ({valid_utc_str}, +{slc.lead_hours:02d}h)  |  初期値: {init_jst} ({slc.cycle_id})",
         fontsize=10.8, fontweight="bold", color="#0f172a", pad=10,
     )
