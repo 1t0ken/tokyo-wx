@@ -162,7 +162,7 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     .legend-item {{ display: inline-flex; align-items: center; gap: 5px; }}
     .dot {{ width: 9px; height: 9px; border-radius: 2px; display: inline-block; }}
     .line-swatch {{ width: 14px; height: 2.5px; border-radius: 2px; display: inline-block; background: var(--depth); }}
-    .chart-wrap {{ position: relative; width: 100%; height: 250px; }}
+    .chart-wrap {{ position: relative; width: 100%; height: 272px; }}
     .chart-wrap canvas {{ width: 100%; height: 100%; display: block; cursor: crosshair; }}
     .tooltip {{
       position: absolute; pointer-events: none; display: none;
@@ -441,7 +441,7 @@ function drawHourlyChart() {{
     return;
   }}
 
-  const pad = {{ top: 22, right: 46, bottom: 34, left: 42 }};
+  const pad = {{ top: 22, right: 46, bottom: 52, left: 42 }};
   const cw = W - pad.left - pad.right;
   const ch = H - pad.top - pad.bottom;
   const n = hours.length;
@@ -541,8 +541,13 @@ function drawHourlyChart() {{
     }}
   }}
 
-  ctx.fillStyle = '#94a3b8';
-  ctx.font = '10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+  // Row label for estimated surface temperature on far left
+  ctx.font = '9.5px sans-serif';
+  ctx.fillStyle = '#64748b';
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'top';
+  ctx.fillText('推定', pad.left - 6, pad.top + ch + 20);
+
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
   let lastDate = '';
@@ -557,12 +562,22 @@ function drawHourlyChart() {{
       ctx.lineTo(cx, pad.top + ch + 4);
       ctx.stroke();
 
-      const dKey = `${{j.getUTCMonth() + 1}}/${{j.getUTCDate()}}`;
+      ctx.font = '10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
       ctx.fillStyle = '#94a3b8';
       ctx.fillText(`${{String(hr).padStart(2, '0')}}h`, cx, pad.top + ch + 5);
+
+      if (hours[i].t_sfc_c != null) {{
+        const ts = Number(hours[i].t_sfc_c);
+        ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = ts <= 0.2 ? '#d8b4fe' : (ts <= 2.2 ? '#38bdf8' : '#cbd5e1');
+        ctx.fillText(`${{ts.toFixed(1)}}℃`, cx, pad.top + ch + 19);
+      }}
+
+      const dKey = `${{j.getUTCMonth() + 1}}/${{j.getUTCDate()}}`;
       if (hr === 0 || lastDate === '') {{
-        ctx.fillStyle = '#cbd5e1';
-        ctx.fillText(dKey, cx, pad.top + ch + 18);
+        ctx.font = '10px ui-monospace, SFMono-Regular, Menlo, monospace';
+        ctx.fillStyle = '#94a3b8';
+        ctx.fillText(dKey, cx, pad.top + ch + 35);
         lastDate = dKey;
       }}
     }}
@@ -611,10 +626,11 @@ canvas.addEventListener('mousemove', e => {{
   const h = activeHours[idx];
   const ph = PHASE_JA[h.phase] || '';
   const pCol = PHASE_COLOR[h.phase] || '#94a3b8';
+  const tStr = h.t_sfc_c != null ? ` &nbsp;<span style="color:#cbd5e1;">推定 ${{Number(h.t_sfc_c).toFixed(1)}}℃</span>` : '';
   tip.innerHTML =
     `<strong>${{fmtMDHM(h.valid_utc)}}</strong> &nbsp;` +
     `<span style="color:${{pCol}}; font-weight:700;">${{h.precip_mm.toFixed(1)}}mm (${{ph}})</span> &nbsp;` +
-    `<span style="color:#f472b6;">積雪 ${{h.snow_depth_cm.toFixed(1)}}cm</span>`;
+    `<span style="color:#f472b6;">積雪 ${{h.snow_depth_cm.toFixed(1)}}cm</span>` + tStr;
   tip.style.display = 'block';
   const tipX = Math.min(rect.width - tip.offsetWidth - 6, Math.max(6, x + 10));
   tip.style.left = `${{tipX}}px`;

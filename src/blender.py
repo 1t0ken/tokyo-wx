@@ -561,6 +561,7 @@ def build_hourly_48h_series(
             "new_snow_cm": est.new_snow_cm,
             "snow_fraction": est.snow_fraction,
             "phase": phase,
+            "t_sfc_c": round(est.t_sfc_proxy_c, 1),
             "t850_c": round(t8, 1),
             "t925_c": round(t9, 1),
             "tw925_c": round(wet_bulb_c(t9, rh9), 1),
