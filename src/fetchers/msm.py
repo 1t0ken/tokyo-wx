@@ -312,7 +312,7 @@ def fetch_msm_slices(
     cycle_id = cycle_utc.strftime("%Y%m%d_%H%MZ")
     splice_tag = f"_sp_{splice_cycle_utc.strftime('%H%MZ')}" if splice_cycle_utc else ""
     cache_dir = Path(cfg["paths"]["data_dir"]) / "cache" / "msm"
-    cache_file = cache_dir / f"{cycle_id}{splice_tag}_h{horizon}_v3.npz"
+    cache_file = cache_dir / f"{cycle_id}{splice_tag}_h{horizon}_v4.npz"
 
     if use_cache and cache_file.exists():
         logger.info("Loading cached MSM slices from %s", cache_file)
@@ -396,11 +396,19 @@ def fetch_msm_slices(
     if not slices:
         raise RuntimeError(f"No MSM slices decoded for {cycle_id}")
 
-    # Extract exact 1-hour Tokyo precipitation series (h = 1..horizon) from Lsurf r1h
+    # Extract exact 1-hour precipitation series (h = 1..horizon) for all watch_points from Lsurf r1h
     from scipy.interpolate import RegularGridInterpolator
-    pt = cfg["tokyo_point"]
-    pt_query = np.array([[float(pt["lat"]), float(pt["lon"])]])
-    tokyo_hourly: dict[str, float] = {}
+
+    watch_pts = cfg.get("watch_points") or {
+        "tokyo": {
+            "lat": float(cfg["tokyo_point"]["lat"]),
+            "lon": float(cfg["tokyo_point"]["lon"]),
+        }
+    }
+    point_hourly: dict[str, dict[str, float]] = {pid: {} for pid in watch_pts}
+    pt_ids = list(watch_pts.keys())
+    pt_queries = np.array([[float(watch_pts[pid]["lat"]), float(watch_pts[pid]["lon"])] for pid in pt_ids])
+
     for h in range(1, horizon + 1):
         vt = cycle_utc + timedelta(hours=h)
         vt_iso = vt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ")
@@ -419,10 +427,14 @@ def fetch_msm_slices(
             interp = RegularGridInterpolator(
                 (g_lats, g_lons), grid_arr, method="linear", bounds_error=False, fill_value=None
             )
-            tokyo_hourly[vt_iso] = round(max(0.0, float(interp(pt_query)[0])), 2)
+            vals = interp(pt_queries)
+            for pid, v in zip(pt_ids, vals):
+                point_hourly[pid][vt_iso] = round(max(0.0, float(v)), 2)
 
+    tokyo_hourly = point_hourly.get("tokyo") or next(iter(point_hourly.values()), {})
     slices[0].extra["tokyo_hourly_precip"] = tokyo_hourly
-    _save_cached_msm(cache_file, slices, tokyo_hourly)
+    slices[0].extra["point_hourly_precip"] = point_hourly
+    _save_cached_msm(cache_file, slices, tokyo_hourly, point_hourly)
     return slices
 
 
@@ -430,7 +442,9 @@ def _save_cached_msm(
     cache_file: Path,
     slices: list[GridSlice],
     tokyo_hourly: dict[str, float],
+    point_hourly: dict[str, dict[str, float]],
 ) -> None:
+    import json
     cache_file.parent.mkdir(parents=True, exist_ok=True)
     h_keys = sorted(tokyo_hourly.keys())
     h_vals = np.array([tokyo_hourly[k] for k in h_keys], dtype=np.float32)
@@ -452,10 +466,12 @@ def _save_cached_msm(
         v10=np.stack([s.v10_ms if s.v10_ms is not None else nan_surf for s in slices], axis=0),
         hourly_keys=np.array(h_keys, dtype=object),
         hourly_vals=h_vals,
+        point_hourly_json=np.array([json.dumps(point_hourly)], dtype=object),
     )
 
 
 def _load_cached_msm(cache_file: Path, cycle_utc: datetime) -> list[GridSlice]:
+    import json
     z = np.load(cache_file, allow_pickle=True)
     p_lats, p_lons = z["precip_lats"], z["precip_lons"]
     t_lats, t_lons = z["temp_lats"], z["temp_lons"]
@@ -493,4 +509,6 @@ def _load_cached_msm(cache_file: Path, cycle_utc: datetime) -> list[GridSlice]:
             str(k): round(float(v), 2)
             for k, v in zip(z["hourly_keys"], z["hourly_vals"])
         }
+    if slices and "point_hourly_json" in z:
+        slices[0].extra["point_hourly_precip"] = json.loads(str(z["point_hourly_json"][0]))
     return slices

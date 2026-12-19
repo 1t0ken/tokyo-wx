@@ -335,3 +335,55 @@ def compute_cross_model_consensus(summaries: dict[str, ModelSummary]) -> dict[st
         "agreed_snow_times": agreed_snow_times,
         "single_model_snow_times": single_model_snow_times,
     }
+
+
+def extract_point_steps(slices: list[GridSlice], lat: float, lon: float) -> list[dict[str, Any]]:
+    """Bilinearly extract precip, upper-air temp/RH, 10m wind, and surface forecast fields at (lat, lon)."""
+    query = np.array([[float(lat), float(lon)]])
+    out: list[dict[str, Any]] = []
+
+    for slc in slices:
+        def _interp(arr: np.ndarray | None, prefer_precip: bool = False) -> float | None:
+            if arr is None:
+                return None
+            if prefer_precip and arr.shape == (len(slc.precip_lats), len(slc.precip_lons)):
+                glats, glons = slc.precip_lats, slc.precip_lons
+            else:
+                glats, glons = slc.temp_lats, slc.temp_lons
+            fn = RegularGridInterpolator(
+                (glats, glons), arr, method="linear", bounds_error=False, fill_value=None
+            )
+            v = float(fn(query)[0])
+            return None if np.isnan(v) else v
+
+        row: dict[str, Any] = {
+            "valid_utc": slc.valid_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
+            "lead_hours": int(slc.lead_hours),
+            "precip_mmh": round(max(0.0, _interp(slc.precip_mmh, prefer_precip=True) or 0.0), 3),
+            "t850_c": round(_interp(slc.t850_c) or 0.0, 2),
+            "t925_c": round(_interp(slc.t925_c) or 0.0, 2),
+        }
+        rh9 = _interp(slc.rh925_pct)
+        u10 = _interp(slc.u10_ms, prefer_precip=True)
+        v10 = _interp(slc.v10_ms, prefer_precip=True)
+        t2m = _interp(slc.t2m_c)
+        tmax = _interp(slc.tmax_c)
+        tmin = _interp(slc.tmin_c)
+        tcdc = _interp(slc.tcdc_pct)
+        if rh9 is not None:
+            row["rh925_pct"] = round(rh9, 1)
+        if u10 is not None:
+            row["u10_ms"] = round(u10, 2)
+        if v10 is not None:
+            row["v10_ms"] = round(v10, 2)
+        if t2m is not None:
+            row["t2m_c"] = round(t2m, 1)
+        if tmax is not None:
+            row["tmax_c"] = round(tmax, 1)
+        if tmin is not None:
+            row["tmin_c"] = round(tmin, 1)
+        if tcdc is not None:
+            row["tcdc_pct"] = round(tcdc, 1)
+        out.append(row)
+
+    return out

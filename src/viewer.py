@@ -8,8 +8,8 @@ from typing import Any
 
 def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     """
-    Generate a concise, low-text dashboard focused on 4 elements:
-      1. 48h Tokyo estimated snow depth (shown only when >= 1.0 cm)
+    Generate a concise, low-text dashboard focused on 4 elements with a compact location switcher:
+      1. 48h estimated snow depth (shown only when >= 1.0 cm)
       2. MSM 48h weather map (850T / 925T toggle)
       3. Hourly (1h) precipitation (rain=dark blue, sleet=light blue, snow=purple) & snow depth graph
       4. GFS 7-day weekly forecast (weather, precip, snow, high/low temp)
@@ -17,9 +17,20 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     out_html = Path(out_html)
     out_html.parent.mkdir(parents=True, exist_ok=True)
 
-    # Embed only the lean payload needed by the 4-section UI
     msm_model = (report.get("models") or {}).get("msm") or {}
     gfs_model = (report.get("models") or {}).get("gfs") or {}
+
+    locations = report.get("locations") or {}
+    if not locations:
+        locations = {
+            "tokyo": {
+                "id": "tokyo",
+                "label": "東京・大手町",
+                "hourly_48h": report.get("hourly_48h"),
+                "weekly_gfs": report.get("weekly_gfs") or [],
+            }
+        }
+
     slim_payload = {
         "generated_at_utc": report.get("generated_at_utc"),
         "msm_cycle_id": msm_model.get("cycle_id"),
@@ -37,8 +48,8 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
             }
             for s in (msm_model.get("steps") or [])
         ],
-        "hourly_48h": report.get("hourly_48h"),
-        "weekly_gfs": report.get("weekly_gfs") or [],
+        "location_order": list(locations.keys()),
+        "locations": locations,
     }
     data_json = json.dumps(slim_payload, ensure_ascii=False).replace("</", "<\\/")
 
@@ -74,10 +85,11 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     }}
     .wrap {{ max-width: 980px; margin: 0 auto; padding: 16px 14px 36px; }}
     .topbar {{
-      display: flex; align-items: baseline; justify-content: space-between; gap: 10px;
+      display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;
       margin-bottom: 14px;
     }}
     .topbar h1 {{ margin: 0; font-size: 18px; font-weight: 700; letter-spacing: 0.01em; }}
+    .topbar-right {{ display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }}
     .updated {{ font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }}
 
     .section {{
@@ -92,6 +104,20 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
       gap: 8px; margin-bottom: 10px;
     }}
     .sec-title {{ font-size: 13px; font-weight: 700; color: #cbd5e1; letter-spacing: 0.02em; }}
+
+    /* Compact segmented buttons (location & 850T/925T) */
+    .seg {{
+      display: inline-flex; gap: 3px;
+      background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 3px;
+    }}
+    .seg-btn {{
+      border: none; background: transparent; color: var(--muted);
+      padding: 5px 11px; border-radius: 6px; cursor: pointer;
+      font-size: 12px; font-weight: 700; transition: all 0.12s;
+    }}
+    .seg-btn.active[data-layer="t850"] {{ background: #1d4ed8; color: #fff; }}
+    .seg-btn.active[data-layer="t925"] {{ background: #0d9488; color: #fff; }}
+    .seg-btn.active[data-loc] {{ background: #6d28d9; color: #fff; }}
 
     /* ① 48h Snow Banner (shown only when >= 1cm) */
     .snow-hero {{
@@ -110,17 +136,6 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     .snow-hero-max {{ font-size: 15px; font-weight: 600; color: #c4b5fd; margin-left: 6px; }}
 
     /* ② MSM 48h Map */
-    .seg {{
-      display: inline-flex; gap: 3px;
-      background: var(--surface); border: 1px solid var(--border); border-radius: 8px; padding: 3px;
-    }}
-    .seg-btn {{
-      border: none; background: transparent; color: var(--muted);
-      padding: 5px 12px; border-radius: 6px; cursor: pointer;
-      font-size: 12.5px; font-weight: 700; transition: all 0.12s;
-    }}
-    .seg-btn.active[data-layer="t850"] {{ background: #1d4ed8; color: #fff; }}
-    .seg-btn.active[data-layer="t925"] {{ background: #0d9488; color: #fff; }}
     .map-frame {{
       background: #fff; border-radius: 8px; overflow: hidden;
     }}
@@ -198,12 +213,15 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
 <div class="wrap">
   <div class="topbar">
     <h1>❄️ Tokyo Snow Watch</h1>
-    <div class="updated" id="updated-at"></div>
+    <div class="topbar-right">
+      <div class="seg" id="loc-seg"></div>
+      <div class="updated" id="updated-at"></div>
+    </div>
   </div>
 
-  <!-- ① 48時間都心推定積雪（≧1cmの時だけ表示） -->
+  <!-- ① 48時間推定積雪（≧1cmの時だけ表示） -->
   <div id="snow-hero" class="snow-hero" style="display:none;">
-    <div class="snow-hero-label">48時間 都心推定積雪</div>
+    <div class="snow-hero-label" id="hero-label">48時間 推定積雪</div>
     <div>
       <span class="snow-hero-val" id="hero-peak"></span>
       <span class="snow-hero-max" id="hero-max"></span>
@@ -234,7 +252,7 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
   <!-- ③ 降水推移 / 1h（横軸: 時間h / 左縦軸: 降水量mm / 右縦軸: 総積雪量cm） -->
   <section class="section">
     <div class="sec-head">
-      <div class="sec-title">降水推移 / 1h（48h）</div>
+      <div class="sec-title" id="chart-title">降水推移 / 1h（48h）</div>
       <div class="legend">
         <span class="legend-item"><span class="dot" style="background:var(--rain);"></span>雨</span>
         <span class="legend-item"><span class="dot" style="background:var(--sleet);"></span>みぞれ</span>
@@ -251,7 +269,7 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
   <!-- ④ 週間予報（GFS） -->
   <section class="section">
     <div class="sec-head">
-      <div class="sec-title">週間予報（GFS）</div>
+      <div class="sec-title" id="week-title">週間予報（GFS）</div>
     </div>
     <div class="week-grid" id="week-grid"></div>
   </section>
@@ -281,12 +299,24 @@ function fmtMDHM(iso) {{
 
 document.getElementById('updated-at').textContent = `更新 ${{fmtMDHM(DATA.generated_at_utc)}} JST`;
 
-// ① 48時間都心推定積雪（≧1cmの時だけ表示）
-const hourly = DATA.hourly_48h || null;
-if (hourly && hourly.peak_depth_cm >= 1.0) {{
-  document.getElementById('snow-hero').style.display = 'flex';
-  document.getElementById('hero-peak').textContent = `${{hourly.peak_depth_cm.toFixed(1)}}cm`;
-  document.getElementById('hero-max').textContent = `（最大${{hourly.cold_potential_cm.toFixed(1)}}cm）`;
+// Location switcher setup
+const locOrder = DATA.location_order || Object.keys(DATA.locations || {{}});
+const locations = DATA.locations || {{}};
+let savedLoc = null;
+try {{ savedLoc = localStorage.getItem('tsw_loc'); }} catch (e) {{}}
+let currentLocId = (savedLoc && locations[savedLoc]) ? savedLoc : (locOrder[0] || 'tokyo');
+
+const locSegEl = document.getElementById('loc-seg');
+if (locOrder.length > 1) {{
+  locSegEl.innerHTML = locOrder.map(id => {{
+    const loc = locations[id];
+    return `<button class="seg-btn ${{id === currentLocId ? 'active' : ''}}" data-loc="${{id}}">${{loc.label}}</button>`;
+  }}).join('');
+  locSegEl.querySelectorAll('.seg-btn').forEach(btn => {{
+    btn.addEventListener('click', () => setLocation(btn.dataset.loc));
+  }});
+}} else {{
+  locSegEl.style.display = 'none';
 }}
 
 // ② MSM 48h 天気図
@@ -295,7 +325,6 @@ let currentLayer = 't850';
 let currentIdx = 0;
 let playTimer = null;
 
-// 初期位置を降雪ピークに合わせる
 if (msmSteps.length) {{
   let bestScore = 0;
   msmSteps.forEach((s, i) => {{
@@ -321,11 +350,11 @@ function renderMap() {{
 
 function setLayer(layer) {{
   currentLayer = layer;
-  document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.layer === layer));
+  document.querySelectorAll('#layer-seg .seg-btn').forEach(b => b.classList.toggle('active', b.dataset.layer === layer));
   renderMap();
 }}
 
-document.querySelectorAll('.seg-btn').forEach(btn => {{
+document.querySelectorAll('#layer-seg .seg-btn').forEach(btn => {{
   btn.addEventListener('click', () => setLayer(btn.dataset.layer));
 }});
 slider.addEventListener('input', e => {{
@@ -373,10 +402,11 @@ document.addEventListener('keydown', e => {{
 renderMap();
 
 // ③ 降水推移 / 1h グラフ（Canvas）
-const hours = (hourly && hourly.hours) ? hourly.hours : [];
 const canvas = document.getElementById('hourly-canvas');
 const tip = document.getElementById('chart-tip');
+let activeHours = [];
 let hoverIdx = -1;
+let chartGeom = null;
 
 const PHASE_COLOR = {{
   rain: '#1d4ed8',
@@ -391,8 +421,6 @@ const PHASE_JA = {{
   none: '降水なし',
 }};
 
-let chartGeom = null;
-
 function drawHourlyChart() {{
   const wrap = document.getElementById('chart-wrap');
   const dpr = Math.max(1, window.devicePixelRatio || 1);
@@ -404,6 +432,7 @@ function drawHourlyChart() {{
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, W, H);
 
+  const hours = activeHours;
   if (!hours.length) {{
     ctx.fillStyle = '#64748b';
     ctx.font = '13px sans-serif';
@@ -426,7 +455,6 @@ function drawHourlyChart() {{
 
   chartGeom = {{ pad, cw, ch, n, slotW, W, H }};
 
-  // Horizontal gridlines (4 divisions)
   ctx.strokeStyle = 'rgba(148, 163, 184, 0.16)';
   ctx.lineWidth = 1;
   ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
@@ -437,21 +465,18 @@ function drawHourlyChart() {{
     ctx.lineTo(pad.left + cw, y);
     ctx.stroke();
 
-    // Left axis: precip (mm)
     const pVal = (maxP * i / 4);
     ctx.fillStyle = '#93c5fd';
     ctx.textAlign = 'right';
     ctx.textBaseline = 'middle';
     ctx.fillText(pVal.toFixed(maxP <= 4 ? 1 : 0), pad.left - 6, y);
 
-    // Right axis: snow depth (cm)
     const dVal = (maxD * i / 4);
     ctx.fillStyle = '#f472b6';
     ctx.textAlign = 'left';
     ctx.fillText(dVal.toFixed(0), pad.left + cw + 6, y);
   }}
 
-  // Axis unit headers
   ctx.font = '10.5px sans-serif';
   ctx.textBaseline = 'bottom';
   ctx.fillStyle = '#93c5fd';
@@ -461,7 +486,6 @@ function drawHourlyChart() {{
   ctx.textAlign = 'left';
   ctx.fillText('cm', pad.left + cw + 4, pad.top - 6);
 
-  // Precipitation bars
   for (let i = 0; i < n; i++) {{
     const h = hours[i];
     const x = pad.left + i * slotW + (slotW - barW) / 2;
@@ -474,7 +498,6 @@ function drawHourlyChart() {{
     }}
   }}
 
-  // Snow depth area + line
   const hasAnyDepth = hours.some(h => h.snow_depth_cm > 0);
   if (hasAnyDepth) {{
     ctx.beginPath();
@@ -489,14 +512,12 @@ function drawHourlyChart() {{
     ctx.lineJoin = 'round';
     ctx.stroke();
 
-    // Subtle fill under snow line
     ctx.lineTo(pad.left + (n - 0.5) * slotW, pad.top + ch);
     ctx.lineTo(pad.left + 0.5 * slotW, pad.top + ch);
     ctx.closePath();
     ctx.fillStyle = 'rgba(244, 114, 182, 0.12)';
     ctx.fill();
 
-    // Peak marker dot + concise value label
     let pkI = 0;
     for (let i = 1; i < n; i++) {{
       if (hours[i].snow_depth_cm > hours[pkI].snow_depth_cm) pkI = i;
@@ -520,7 +541,6 @@ function drawHourlyChart() {{
     }}
   }}
 
-  // X-axis time ticks (every 6h on JST 00/06/12/18)
   ctx.fillStyle = '#94a3b8';
   ctx.font = '10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
   ctx.textAlign = 'center';
@@ -548,7 +568,6 @@ function drawHourlyChart() {{
     }}
   }}
 
-  // Hover vertical cursor
   if (hoverIdx >= 0 && hoverIdx < n) {{
     const cx = pad.left + (hoverIdx + 0.5) * slotW;
     ctx.strokeStyle = 'rgba(226, 232, 240, 0.55)';
@@ -578,18 +597,18 @@ function snapMapToUtc(iso) {{
 }}
 
 canvas.addEventListener('mousemove', e => {{
-  if (!chartGeom || !hours.length) return;
+  if (!chartGeom || !activeHours.length) return;
   const rect = canvas.getBoundingClientRect();
   const x = e.clientX - rect.left;
   const idx = Math.floor((x - chartGeom.pad.left) / chartGeom.slotW);
-  if (idx < 0 || idx >= hours.length) {{
+  if (idx < 0 || idx >= activeHours.length) {{
     hoverIdx = -1;
     tip.style.display = 'none';
     drawHourlyChart();
     return;
   }}
   hoverIdx = idx;
-  const h = hours[idx];
+  const h = activeHours[idx];
   const ph = PHASE_JA[h.phase] || '';
   const pCol = PHASE_COLOR[h.phase] || '#94a3b8';
   tip.innerHTML =
@@ -610,37 +629,70 @@ canvas.addEventListener('mouseleave', () => {{
 }});
 
 canvas.addEventListener('click', () => {{
-  if (hoverIdx >= 0 && hoverIdx < hours.length) {{
-    snapMapToUtc(hours[hoverIdx].valid_utc);
+  if (hoverIdx >= 0 && hoverIdx < activeHours.length) {{
+    snapMapToUtc(activeHours[hoverIdx].valid_utc);
   }}
 }});
 
-window.addEventListener('resize', drawHourlyChart);
-drawHourlyChart();
+function renderLocationViews() {{
+  const loc = locations[currentLocId] || locations[locOrder[0]] || {{}};
+  const hourly = loc.hourly_48h || null;
+  const weekly = loc.weekly_gfs || [];
+  const label = loc.label || '';
 
-// ④ 週間予報（GFS）
-const weekEl = document.getElementById('week-grid');
-const weekly = DATA.weekly_gfs || [];
-weekEl.innerHTML = weekly.map(d => {{
-  const wdCls = d.weekday_ja === '土' ? 'wd-sat' : (d.weekday_ja === '日' ? 'wd-sun' : '');
-  const hi = d.tmax_c != null ? `${{Math.round(d.tmax_c)}}℃` : '-';
-  const lo = d.tmin_c != null ? `${{Math.round(d.tmin_c)}}℃` : '-';
-  const pStr = d.precip_mm >= 0.5 ? `${{d.precip_mm.toFixed(0)}}mm` : '0mm';
-  const hasSnow = d.snow_cm >= 0.5;
-  const sStr = hasSnow ? `❄ ${{d.snow_cm.toFixed(1)}}cm` : '-';
-  return `
-    <div class="day-card ${{hasSnow ? 'has-snow' : ''}}">
-      <div class="day-date">${{d.date_label}} <span class="${{wdCls}}">(${{d.weekday_ja}})</span></div>
-      <div class="day-icon">${{d.weather_icon}}</div>
-      <div class="day-w">${{d.weather_ja}}</div>
-      <div class="day-temp"><span class="t-hi">${{hi}}</span> / <span class="t-lo">${{lo}}</span></div>
-      <div class="day-metrics">
-        <div class="${{d.precip_mm >= 0.5 ? 'm-precip' : 'm-zero'}}">☔ ${{pStr}}</div>
-        <div class="${{hasSnow ? 'm-snow' : 'm-zero'}}">${{sStr}}</div>
+  // ① 48時間推定積雪（≧1cmの時だけ表示）
+  const heroEl = document.getElementById('snow-hero');
+  if (hourly && hourly.peak_depth_cm >= 1.0) {{
+    heroEl.style.display = 'flex';
+    document.getElementById('hero-label').textContent = `48時間 推定積雪（${{label}}）`;
+    document.getElementById('hero-peak').textContent = `${{hourly.peak_depth_cm.toFixed(1)}}cm`;
+    document.getElementById('hero-max').textContent = `（最大${{hourly.cold_potential_cm.toFixed(1)}}cm）`;
+  }} else {{
+    heroEl.style.display = 'none';
+  }}
+
+  // ③ 降水推移 / 1h
+  document.getElementById('chart-title').textContent = `降水推移 / 1h（48h・${{label}}）`;
+  activeHours = (hourly && hourly.hours) ? hourly.hours : [];
+  hoverIdx = -1;
+  tip.style.display = 'none';
+  drawHourlyChart();
+
+  // ④ 週間予報（GFS）
+  document.getElementById('week-title').textContent = `週間予報（GFS・${{label}}）`;
+  const weekEl = document.getElementById('week-grid');
+  weekEl.innerHTML = weekly.map(d => {{
+    const wdCls = d.weekday_ja === '土' ? 'wd-sat' : (d.weekday_ja === '日' ? 'wd-sun' : '');
+    const hi = d.tmax_c != null ? `${{Math.round(d.tmax_c)}}℃` : '-';
+    const lo = d.tmin_c != null ? `${{Math.round(d.tmin_c)}}℃` : '-';
+    const pStr = d.precip_mm >= 0.5 ? `${{d.precip_mm.toFixed(0)}}mm` : '0mm';
+    const hasSnow = d.snow_cm >= 0.5;
+    const sStr = hasSnow ? `❄ ${{d.snow_cm.toFixed(1)}}cm` : '-';
+    return `
+      <div class="day-card ${{hasSnow ? 'has-snow' : ''}}">
+        <div class="day-date">${{d.date_label}} <span class="${{wdCls}}">(${{d.weekday_ja}})</span></div>
+        <div class="day-icon">${{d.weather_icon}}</div>
+        <div class="day-w">${{d.weather_ja}}</div>
+        <div class="day-temp"><span class="t-hi">${{hi}}</span> / <span class="t-lo">${{lo}}</span></div>
+        <div class="day-metrics">
+          <div class="${{d.precip_mm >= 0.5 ? 'm-precip' : 'm-zero'}}">☔ ${{pStr}}</div>
+          <div class="${{hasSnow ? 'm-snow' : 'm-zero'}}">${{sStr}}</div>
+        </div>
       </div>
-    </div>
-  `;
-}}).join('');
+    `;
+  }}).join('');
+}}
+
+function setLocation(id) {{
+  if (!locations[id]) return;
+  currentLocId = id;
+  try {{ localStorage.setItem('tsw_loc', id); }} catch (e) {{}}
+  locSegEl.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.loc === id));
+  renderLocationViews();
+}}
+
+window.addEventListener('resize', drawHourlyChart);
+renderLocationViews();
 </script>
 </body>
 </html>

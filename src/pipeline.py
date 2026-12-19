@@ -85,11 +85,19 @@ def _process_model(
         if old_dir.is_dir() and old_dir.name not in ("latest", cycle_id):
             shutil.rmtree(old_dir, ignore_errors=True)
 
+    from .detector import extract_point_steps
     from .snow_depth import apply_snow_depth_estimates
 
     evaluations = [evaluate_slice(slc, cfg) for slc in slices]
     snow_depth_summary = apply_snow_depth_estimates(evaluations, cfg)
     tokyo_hourly_precip = dict(slices[0].extra.get("tokyo_hourly_precip", {})) if slices else {}
+    point_hourly_precip = dict(slices[0].extra.get("point_hourly_precip", {})) if slices else {}
+
+    watch_pts = cfg.get("watch_points") or {}
+    point_steps = {
+        pid: extract_point_steps(slices, float(pt["lat"]), float(pt["lon"]))
+        for pid, pt in watch_pts.items()
+    }
 
     # Render weather maps ONLY for MSM (48h, 850T and 925T layers)
     if model_name == "msm":
@@ -131,6 +139,8 @@ def _process_model(
         meteogram_path=None,
         snow_depth_summary=snow_depth_summary,
         tokyo_hourly_precip=tokyo_hourly_precip,
+        point_hourly_precip=point_hourly_precip,
+        point_steps=point_steps,
     )
 
     # Save per-model summary JSON
@@ -223,6 +233,11 @@ def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
         meteogram_path=d.get("meteogram_path"),
         snow_depth_summary=d.get("snow_depth_summary", {}),
         tokyo_hourly_precip={str(k): float(v) for k, v in (d.get("tokyo_hourly_precip") or {}).items()},
+        point_hourly_precip={
+            str(pid): {str(k): float(v) for k, v in (pmap or {}).items()}
+            for pid, pmap in (d.get("point_hourly_precip") or {}).items()
+        },
+        point_steps=d.get("point_steps") or {},
     )
 
 
@@ -262,6 +277,7 @@ def run_pipeline(
         build_blended_forecast,
         build_gfs_weekly_forecast,
         build_hourly_48h_series,
+        build_locations_forecasts,
     )
     from .viewer import build_dashboard_html
 
@@ -292,8 +308,10 @@ def run_pipeline(
         all_summaries_objs[m] = updated_summaries[m] if m in updated_summaries else _summary_from_dict(d)
 
     blended = build_blended_forecast(all_summaries_objs, cfg) if all_summaries_objs else None
-    hourly_48h = build_hourly_48h_series(all_summaries_objs, cfg) if all_summaries_objs else None
-    weekly_gfs = build_gfs_weekly_forecast(all_summaries_objs.get("gfs"), cfg)
+    locations = build_locations_forecasts(all_summaries_objs, cfg) if all_summaries_objs else {}
+    tokyo_loc = locations.get("tokyo") or next(iter(locations.values()), {})
+    hourly_48h = tokyo_loc.get("hourly_48h") or (build_hourly_48h_series(all_summaries_objs, cfg) if all_summaries_objs else None)
+    weekly_gfs = tokyo_loc.get("weekly_gfs") or build_gfs_weekly_forecast(all_summaries_objs.get("gfs"), cfg)
 
     consensus = compute_cross_model_consensus(all_summaries_objs) if all_summaries_objs else None
     snow_depth_overview = _compute_snow_depth_overview(all_summaries_objs) if all_summaries_objs else {}
@@ -317,6 +335,7 @@ def run_pipeline(
         "errors": errors,
         "consensus": consensus or existing_report.get("consensus"),
         "blended": blended or existing_report.get("blended"),
+        "locations": locations or existing_report.get("locations", {}),
         "hourly_48h": hourly_48h or existing_report.get("hourly_48h"),
         "weekly_gfs": weekly_gfs or existing_report.get("weekly_gfs", []),
         "snow_depth_overview": snow_depth_overview,

@@ -329,6 +329,52 @@ class TestSnowDetector(unittest.TestCase):
         _, _, _, ns_nnw, _, _ = estimate_step_snowfall(2.0, -3.5, -1.8, 1.0, params, rh925_pct=95.0, u10_ms=2.0, v10_ms=-5.0)
         self.assertGreater(ns_nnw, ns_se)
 
+    def test_locations_forecasts_tokyo_vs_totsuka_hill(self) -> None:
+        from src.blender import build_locations_forecasts
+        from src.models import MeshStepEvaluation
+
+        cycle = datetime(2026, 12, 19, 0, 0, tzinfo=timezone.utc)
+        pts_rows = []
+        for h in range(0, 49, 3):
+            vt_iso = (cycle + timedelta(hours=h)).strftime("%Y-%m-%dT%H:%MZ")
+            p = 2.0 if 18 <= h <= 30 else 0.0
+            t8 = -3.8 if 18 <= h <= 30 else 0.0
+            t9 = -1.7 if 18 <= h <= 30 else 2.0
+            pts_rows.append({
+                "valid_utc": vt_iso,
+                "lead_hours": h,
+                "precip_mmh": p,
+                "t850_c": t8,
+                "t925_c": t9,
+                "rh925_pct": 95.0,
+                "u10_ms": -0.5,
+                "v10_ms": -2.5,
+                "t2m_c": 3.0,
+                "tmax_c": 5.0,
+                "tmin_c": 1.0,
+                "tcdc_pct": 90.0,
+            })
+
+        dummy_eval = MeshStepEvaluation(
+            valid_utc=cycle, lead_hours=0, tokyo_precip_mmh=0.0, tokyo_t850_c=0.0, tokyo_t925_c=2.0,
+            tokyo_level=SnowLevel.NONE, wards_max_precip_mmh=0.0, wards_min_t850_c=0.0, wards_min_t925_c=2.0,
+            wards_max_level=SnowLevel.NONE, wards_snow_grid_ratio=0.0, all_tokyo_max_precip_mmh=0.0,
+            all_tokyo_min_t850_c=0.0, all_tokyo_min_t925_c=2.0, all_tokyo_max_level=SnowLevel.NONE,
+            all_tokyo_snow_grid_ratio=0.0,
+        )
+        point_steps = {"tokyo": pts_rows, "totsuka_hodogaya": pts_rows}
+        summaries = {
+            "msm": ModelSummary("msm", cycle, cycle, [dummy_eval], point_steps=point_steps),
+            "gfs": ModelSummary("gfs", cycle, cycle, [dummy_eval], point_steps=point_steps),
+        }
+
+        locs = build_locations_forecasts(summaries, self.cfg)
+        self.assertIn("tokyo", locs)
+        self.assertIn("totsuka_hodogaya", locs)
+        tok_peak = locs["tokyo"]["hourly_48h"]["peak_depth_cm"]
+        tot_peak = locs["totsuka_hodogaya"]["hourly_48h"]["peak_depth_cm"]
+        self.assertGreater(tot_peak, tok_peak)
+
 
 if __name__ == "__main__":
     unittest.main()

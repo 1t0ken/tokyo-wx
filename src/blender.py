@@ -447,11 +447,12 @@ def _bucket_precip_rate(target_utc: datetime, steps: list[MeshStepEvaluation]) -
 def build_hourly_48h_series(
     summaries: dict[str, ModelSummary],
     cfg: dict[str, Any],
+    lapse_c: float | None = None,
 ) -> dict[str, Any] | None:
     """
-    Build a true 1-hour resolution (48 bars) Tokyo series combining MSM 70% : GFS 30%.
+    Build a true 1-hour resolution (48 bars) series combining MSM 70% : GFS 30%.
     Uses MSM's exact 1-hour Lsurf precipitation (r1h) blended with GFS 3h/6h hourly rates,
-    and simulates 1-hour snowpack depth & rain/sleet/snow phase using 850T/925T lapse model.
+    and simulates 1-hour snowpack depth & rain/sleet/snow phase using Tw925/850T + wind physics.
     """
     if not summaries:
         return None
@@ -486,7 +487,7 @@ def build_hourly_48h_series(
     gfs_v10_pts = [(s.valid_utc, float(s.tokyo_v10_ms)) for s in gfs_steps if s.tokyo_v10_ms is not None]
 
     params = cfg.get("snow_depth_model", {})
-    flat_lapse = float(params.get("flatland_lapse_c", 3.15))
+    flat_lapse = float(lapse_c if lapse_c is not None else params.get("flatland_lapse_c", 3.60))
     cold_shift = float(params.get("cold_shift_c", -1.0))
 
     def _blend_opt(m_val: float | None, g_val: float | None) -> float | None:
@@ -590,7 +591,7 @@ def build_gfs_weekly_forecast(
     gfs_summary: ModelSummary | None,
     cfg: dict[str, Any],
 ) -> list[dict[str, Any]]:
-    """Aggregate GFS 0..168h Tokyo steps into a clean 7-day JST daily weather forecast."""
+    """Aggregate GFS 0..168h steps into a clean 7-day JST daily weather forecast."""
     if gfs_summary is None or not gfs_summary.steps:
         return []
 
@@ -697,4 +698,115 @@ def build_gfs_weekly_forecast(
         })
 
     return days_out
+
+
+def _make_point_summary(
+    summary: ModelSummary,
+    point_id: str,
+    wind_scale: float,
+    lapse_c: float,
+    cfg: dict[str, Any],
+) -> ModelSummary:
+    """Build a ModelSummary view projected onto a specific watch point with custom lapse & wind scale."""
+    raw_pts = (summary.point_steps or {}).get(point_id)
+    hourly_map = (summary.point_hourly_precip or {}).get(point_id)
+    if not raw_pts:
+        # Fallback to default Tokyo steps when point_steps was not populated (e.g. unit tests)
+        return summary
+
+    steps: list[MeshStepEvaluation] = []
+    for row in raw_pts:
+        vt = datetime.strptime(row["valid_utc"], "%Y-%m-%dT%H:%MZ").replace(tzinfo=timezone.utc)
+        u10 = float(row["u10_ms"]) * wind_scale if row.get("u10_ms") is not None else None
+        v10 = float(row["v10_ms"]) * wind_scale if row.get("v10_ms") is not None else None
+        steps.append(
+            MeshStepEvaluation(
+                valid_utc=vt,
+                lead_hours=int(row["lead_hours"]),
+                tokyo_precip_mmh=float(row["precip_mmh"]),
+                tokyo_t850_c=float(row["t850_c"]),
+                tokyo_t925_c=float(row["t925_c"]),
+                tokyo_level=SnowLevel.NONE,
+                wards_max_precip_mmh=float(row["precip_mmh"]),
+                wards_min_t850_c=float(row["t850_c"]),
+                wards_min_t925_c=float(row["t925_c"]),
+                wards_max_level=SnowLevel.NONE,
+                wards_snow_grid_ratio=0.0,
+                all_tokyo_max_precip_mmh=float(row["precip_mmh"]),
+                all_tokyo_min_t850_c=float(row["t850_c"]),
+                all_tokyo_min_t925_c=float(row["t925_c"]),
+                all_tokyo_max_level=SnowLevel.NONE,
+                all_tokyo_snow_grid_ratio=0.0,
+                tokyo_rh925_pct=float(row["rh925_pct"]) if row.get("rh925_pct") is not None else None,
+                tokyo_u10_ms=u10,
+                tokyo_v10_ms=v10,
+                tokyo_t2m_c=float(row["t2m_c"]) if row.get("t2m_c") is not None else None,
+                tokyo_tmax_c=float(row["tmax_c"]) if row.get("tmax_c") is not None else None,
+                tokyo_tmin_c=float(row["tmin_c"]) if row.get("tmin_c") is not None else None,
+                tokyo_tcdc_pct=float(row["tcdc_pct"]) if row.get("tcdc_pct") is not None else None,
+            )
+        )
+
+    # Simulate snow depth on this point's steps using its calibrated lapse_c
+    params = cfg.get("snow_depth_model", {})
+    dt_list = [
+        0.0 if i == 0 else max(0.0, (steps[i].valid_utc - steps[i - 1].valid_utc).total_seconds() / 3600.0)
+        for i in range(len(steps))
+    ]
+    pt_in = [
+        (s.tokyo_precip_mmh, s.tokyo_t850_c, s.tokyo_t925_c, s.tokyo_rh925_pct, s.tokyo_u10_ms, s.tokyo_v10_ms)
+        for s in steps
+    ]
+    ests, _ = simulate_snowpack_series(pt_in, dt_list, params, lapse_c=lapse_c)
+    for s, e in zip(steps, ests):
+        s.tokyo_snow_fraction = e.snow_fraction
+        s.tokyo_new_snow_cm = e.new_snow_cm
+        s.tokyo_snow_depth_cm = e.snow_depth_cm
+
+    return ModelSummary(
+        model=summary.model,
+        cycle_utc=summary.cycle_utc,
+        fetched_at_utc=summary.fetched_at_utc,
+        steps=steps,
+        tokyo_hourly_precip=dict(hourly_map) if hourly_map else dict(summary.tokyo_hourly_precip),
+    )
+
+
+def build_locations_forecasts(
+    summaries: dict[str, ModelSummary],
+    cfg: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    """Build per-location 1h 48h series and GFS 7-day weekly forecast for all configured watch_points."""
+    if not summaries:
+        return {}
+
+    watch_pts = cfg.get("watch_points") or {
+        "tokyo": {
+            "label": "東京・大手町",
+            "lat": float(cfg["tokyo_point"]["lat"]),
+            "lon": float(cfg["tokyo_point"]["lon"]),
+            "lapse_c": float(cfg.get("snow_depth_model", {}).get("flatland_lapse_c", 3.60)),
+            "wind_scale": 1.0,
+        }
+    }
+
+    locations_out: dict[str, dict[str, Any]] = {}
+    for pid, pt_cfg in watch_pts.items():
+        lapse_c = float(pt_cfg.get("lapse_c", cfg.get("snow_depth_model", {}).get("flatland_lapse_c", 3.60)))
+        wind_scale = float(pt_cfg.get("wind_scale", 1.0))
+
+        pt_summaries = {
+            m: _make_point_summary(s, pid, wind_scale, lapse_c, cfg)
+            for m, s in summaries.items()
+        }
+        hourly_48h = build_hourly_48h_series(pt_summaries, cfg, lapse_c=lapse_c)
+        weekly_gfs = build_gfs_weekly_forecast(pt_summaries.get("gfs"), cfg)
+        locations_out[pid] = {
+            "id": pid,
+            "label": str(pt_cfg.get("label", pid)),
+            "hourly_48h": hourly_48h,
+            "weekly_gfs": weekly_gfs,
+        }
+
+    return locations_out
 

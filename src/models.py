@@ -186,6 +186,8 @@ class ModelSummary:
     meteogram_path: str | None = None
     snow_depth_summary: dict[str, Any] = field(default_factory=dict)
     tokyo_hourly_precip: dict[str, float] = field(default_factory=dict)
+    point_hourly_precip: dict[str, dict[str, float]] = field(default_factory=dict)
+    point_steps: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     @property
     def cycle_id(self) -> str:
@@ -235,6 +237,8 @@ class ModelSummary:
             "snow_valid_times_all": snow_steps_all,
             "snow_depth_summary": self.snow_depth_summary,
             "tokyo_hourly_precip": self.tokyo_hourly_precip,
+            "point_hourly_precip": self.point_hourly_precip,
+            "point_steps": self.point_steps,
             "gif_path": self.gif_path,
             "meteogram_path": self.meteogram_path,
             "steps": [s.to_dict() for s in self.steps],
