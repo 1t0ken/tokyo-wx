@@ -4,8 +4,9 @@ on:
   push:
     branches: ["main"]
   schedule:
-    # Run every 30 minutes to catch GFS (00/06/12/18Z) and JMA MSM (every 3h) updates
-    - cron: "*/30 * * * *"
+    # Run every 30 minutes to catch GFS (00/06/12/18Z) and JMA MSM (every 3h) updates.
+    # Off-peak minutes: GitHub delays/drops scheduled runs most often at :00 and :30.
+    - cron: "11,41 * * * *"
   workflow_dispatch:
     inputs:
       force:
