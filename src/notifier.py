@@ -29,23 +29,30 @@ def format_alert_message(
         if s.all_tokyo_max_level >= SnowLevel.WATCH
     ]
 
+    pt_sd = (summary.snow_depth_summary or {}).get("tokyo_point", {})
+    w_sd = (summary.snow_depth_summary or {}).get("central_23wards", {})
+    pt_peak = pt_sd.get("peak_depth_cm", 0.0)
+    pt_lo = pt_sd.get("peak_range_low_cm", 0.0)
+    pt_hi = pt_sd.get("peak_range_high_cm", 0.0)
+    pt_dur = pt_sd.get("snow_duration_hours", 0)
+    w_peak = w_sd.get("peak_depth_cm", 0.0)
+
     lines = [
         f"❄️ [Tokyo Snow Watch] {model_upper} 更新検知 ({transition})",
         f"初期時刻: {summary.cycle_id} ({cycle_jst})",
-        f"東京23区 最大リスク: {summary.peak_wards_level.label_ja} (Lv.{int(summary.peak_wards_level)})",
-        f"東京都全域 最大リスク: {summary.peak_all_tokyo_level.label_ja} (Lv.{int(summary.peak_all_tokyo_level)})",
+        f"向こう48時間 ピーク時推定総積雪（独自試算）: 都心 {pt_peak:.1f} cm（目安 {pt_lo:.0f}〜{pt_hi:.0f} cm / 降雪約{pt_dur}時間） | 23区最大 {w_peak:.1f} cm",
     ]
     if snow_steps:
-        lines.append("降雪予想対象時刻 (直近48時間):")
+        lines.append("降雪シグナル対象時刻 (直近48時間):")
         for s in snow_steps[:10]:
             v_jst = s.valid_utc.astimezone(JST).strftime("%m/%d %H:%M JST")
             lines.append(
                 f"  - +{s.lead_hours:02d}h ({v_jst}): "
-                f"23区={s.wards_max_level.label_ja} / 全域={s.all_tokyo_max_level.label_ja} "
-                f"[降水 {s.all_tokyo_max_precip_mmh:.1f}mm/h, 850T {s.all_tokyo_min_t850_c:.1f}℃, 925T {s.all_tokyo_min_t925_c:.1f}℃]"
+                f"推定積雪 都心 {s.tokyo_snow_depth_cm:.1f}cm (+{s.tokyo_new_snow_cm:.1f}cm) / 23区最大 {s.wards_snow_depth_cm:.1f}cm "
+                f"[降水 {s.tokyo_precip_mmh:.1f}mm/h, 850T {s.tokyo_t850_c:.1f}℃, 925T {s.tokyo_t925_c:.1f}℃]"
             )
     else:
-        lines.append("直近48時間において東京メッシュでの降雪条件合致は解消・なし。")
+        lines.append("直近48時間において東京メッシュでの降雪シグナルはなし。")
     return "\n".join(lines)
 
 

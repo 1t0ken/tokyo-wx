@@ -96,6 +96,29 @@ class TestSnowDetector(unittest.TestCase):
             tr4 = store.record_run(make_summary(9, 0.0, 1.0, 5.0))
             self.assertEqual(tr4["transition"], "CLEARED")
 
+    def test_snow_depth_simulation(self) -> None:
+        from src.snow_depth import simulate_snowpack_series
+
+        params = self.cfg["snow_depth_model"]
+        # Pure warm rain -> 0 cm
+        _, sum_rain = simulate_snowpack_series([(0.0, 2.0, 5.0), (4.0, 1.0, 4.0), (4.0, 1.0, 4.0)], 3.0, params)
+        self.assertEqual(sum_rain["peak_depth_cm"], 0.0)
+        self.assertEqual(sum_rain["snow_duration_hours"], 0)
+
+        # Snow buildup (12h) followed by warm melt -> peak occurs at end of snow, then decreases
+        series = [
+            (0.0, 0.0, 2.0),     # t=0h (init)
+            (1.5, -3.5, -1.5),   # t=3h snow
+            (2.5, -4.5, -2.2),   # t=6h heavy snow
+            (2.0, -5.0, -2.5),   # t=9h snow
+            (0.0, 1.0, 3.0),     # t=12h warm melt
+        ]
+        ests, summary = simulate_snowpack_series(series, 3.0, params)
+        self.assertGreater(summary["peak_depth_cm"], 10.0)
+        self.assertEqual(summary["peak_step_index"], 3)
+        self.assertEqual(summary["snow_duration_hours"], 9)
+        self.assertLess(ests[4].snow_depth_cm, ests[3].snow_depth_cm)
+
 
 if __name__ == "__main__":
     unittest.main()

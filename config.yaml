@@ -80,6 +80,33 @@ snow_detection:
   # Minimum alert level that triggers external notifications (1=WATCH, 2=SNOW, 3=HEAVY_SNOW)
   notify_min_level: 1
 
+# Physical 48-hour snow depth estimation parameters (independent model calculation)
+snow_depth_model:
+  # Effective low-level temperature weighting: T_eff = w925*T925 + w850*(T850 + 3.0)
+  w925: 0.65
+  w850: 0.35
+  # Rain/snow transition bounds on T_eff (°C)
+  rain_t_eff_c: 1.0
+  pure_snow_t_eff_c: -1.2
+  # Evaporative/melting cooling shift (°C) when precipitation >= heavy_cool_mmh
+  heavy_cool_mmh: 2.0
+  heavy_cool_shift_c: -0.3
+  # Snow-to-Liquid Ratio (cm/mm): clip(slr_base + slr_slope * (-T_eff), slr_min, slr_max)
+  slr_base_cm_per_mm: 0.75
+  slr_slope_per_c: 0.16
+  slr_min: 0.50
+  slr_max: 1.50
+  # Settling / compaction fraction per 3-hour step
+  compaction_per_3h: 0.04
+  # Melt coefficients (urban Kanto surface)
+  melt_t925_threshold_c: -0.5
+  melt_cm_per_h_per_c: 0.45
+  rain_melt_cm_per_mm: 0.35
+  ground_heat_melt_cm_per_h: 0.08
+  # Uncertainty spread multiplier for low/high estimate range
+  range_low_factor: 0.70
+  range_high_factor: 1.30
+
 # Plotting appearance
 plotting:
   dpi: 130

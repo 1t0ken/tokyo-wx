@@ -78,13 +78,16 @@ def _process_model(
     latest_dir = output_dir / model_name / "latest"
     latest_dir.mkdir(parents=True, exist_ok=True)
 
-    evaluations = []
+    from .snow_depth import apply_snow_depth_estimates
+
+    evaluations = [evaluate_slice(slc, cfg) for slc in slices]
+    snow_depth_summary = apply_snow_depth_estimates(evaluations, cfg)
+
     render_tasks: list[tuple[GridSlice, Any, Path, str]] = []
     frame_paths_t850: list[Path] = []
     layers = ("t850", "t925", "both")
 
-    for slc in slices:
-        ev = evaluate_slice(slc, cfg)
+    for slc, ev in zip(slices, evaluations):
         for layer in layers:
             fname = f"{model_name}_{cycle_id}_f{slc.lead_hours:03d}_{layer}.png"
             img_path = model_out_dir / fname
@@ -93,7 +96,6 @@ def _process_model(
             if layer == "t850":
                 frame_paths_t850.append(img_path)
         ev.map_image = ev.map_images["t850"]
-        evaluations.append(ev)
 
     # Render maps in parallel across CPU cores for speed
     from concurrent.futures import ProcessPoolExecutor
@@ -128,6 +130,7 @@ def _process_model(
         fetched_at_utc=fetched_at,
         steps=evaluations,
         gif_path=gif_rel,
+        snow_depth_summary=snow_depth_summary,
     )
 
     meteo_path = latest_dir / f"{model_name}_meteogram.png"
@@ -151,6 +154,7 @@ def _process_model(
         "peak_wards_ja": summary.peak_wards_level.label_ja,
         "peak_all_tokyo_level": int(summary.peak_all_tokyo_level),
         "peak_all_tokyo_ja": summary.peak_all_tokyo_level.label_ja,
+        "snow_depth_summary": snow_depth_summary,
         "alert": alert_record,
     }
 
@@ -195,6 +199,12 @@ def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
                 all_tokyo_min_t925_c=float(a["min_t925_c"]),
                 all_tokyo_max_level=SnowLevel(int(a["max_level"])),
                 all_tokyo_snow_grid_ratio=float(a["snow_grid_ratio"]),
+                tokyo_snow_fraction=float(tp.get("snow_fraction", 0.0)),
+                tokyo_new_snow_cm=float(tp.get("new_snow_cm", 0.0)),
+                tokyo_snow_depth_cm=float(tp.get("snow_depth_cm", 0.0)),
+                wards_new_snow_cm=float(w.get("new_snow_cm", 0.0)),
+                wards_snow_depth_cm=float(w.get("snow_depth_cm", 0.0)),
+                all_tokyo_snow_depth_cm=float(a.get("snow_depth_cm", 0.0)),
                 spliced_from_cycle=s.get("spliced_from_cycle"),
                 reason=s.get("reason", ""),
                 map_image=s.get("map_image"),
@@ -208,7 +218,29 @@ def _summary_from_dict(d: dict[str, Any]) -> ModelSummary:
         steps=steps,
         gif_path=d.get("gif_path"),
         meteogram_path=d.get("meteogram_path"),
+        snow_depth_summary=d.get("snow_depth_summary", {}),
     )
+
+
+def _compute_snow_depth_overview(summaries: dict[str, ModelSummary]) -> dict[str, Any]:
+    """Summarize 48h peak snow depth estimates across available models."""
+    by_region: dict[str, Any] = {}
+    for region_key in ("tokyo_point", "central_23wards", "tokyo_all"):
+        vals = []
+        per_model = {}
+        for m, s in sorted(summaries.items()):
+            sd = (s.snow_depth_summary or {}).get(region_key)
+            if sd:
+                vals.append(float(sd["peak_depth_cm"]))
+                per_model[m] = sd
+        if vals:
+            by_region[region_key] = {
+                "mean_peak_cm": round(sum(vals) / len(vals), 1),
+                "min_peak_cm": round(min(vals), 1),
+                "max_peak_cm": round(max(vals), 1),
+                "per_model": per_model,
+            }
+    return by_region
 
 
 def run_pipeline(
@@ -253,6 +285,7 @@ def run_pipeline(
         comp_rel = _rel_output_path(comp_path, output_dir)
 
     consensus = compute_cross_model_consensus(all_summaries_objs) if all_summaries_objs else None
+    snow_depth_overview = _compute_snow_depth_overview(all_summaries_objs) if all_summaries_objs else {}
 
     report_path = output_dir / "report.json"
     existing_report: dict[str, Any] = {}
@@ -267,10 +300,12 @@ def run_pipeline(
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "project_name": cfg.get("project_name", "Tokyo Snow Watch"),
         "thresholds": cfg["snow_detection"],
+        "snow_depth_model": cfg.get("snow_depth_model", {}),
         "run_results": run_results,
         "errors": errors,
         "comparison_meteogram": comp_rel or existing_report.get("comparison_meteogram"),
         "consensus": consensus or existing_report.get("consensus"),
+        "snow_depth_overview": snow_depth_overview,
         "models": all_summaries_dict,
         "state": state.data,
     }

@@ -7,7 +7,7 @@ from typing import Any
 
 
 def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
-    """Generate an interactive weather map & snow-watch dashboard HTML."""
+    """Generate an interactive weather map & 48-hour snow-depth watch dashboard HTML."""
     out_html = Path(out_html)
     out_html.parent.mkdir(parents=True, exist_ok=True)
     report_json = json.dumps(report, ensure_ascii=False).replace("</", "<\\/")
@@ -48,14 +48,19 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     h1 {{ margin: 0; font-size: 20px; display: flex; align-items: center; gap: 8px; }}
     .sub {{ font-size: 12px; color: var(--muted); }}
     .grid-cards {{
-      display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
       gap: 12px; margin: 16px 0;
     }}
     .card {{
       background: var(--card); border: 1px solid var(--border); border-radius: 10px; padding: 14px;
     }}
-    .card-title {{ font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }}
-    .card-val {{ font-size: 20px; font-weight: 700; margin-top: 4px; }}
+    .card-hero {{
+      background: linear-gradient(135deg, rgba(30,41,59,0.96), rgba(30,27,75,0.9));
+      border-color: #6366f1;
+    }}
+    .card-title {{ font-size: 12px; color: var(--muted); letter-spacing: 0.03em; }}
+    .card-val {{ font-size: 24px; font-weight: 800; margin-top: 4px; font-variant-numeric: tabular-nums; }}
+    .card-unit {{ font-size: 13px; font-weight: 600; color: var(--muted); margin-left: 3px; }}
     .badge {{
       display: inline-block; padding: 2px 10px; border-radius: 999px; font-size: 12px; font-weight: 700;
     }}
@@ -63,11 +68,16 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     .lvl-1 {{ background: #0369a1; color: #e0f2fe; }}
     .lvl-2 {{ background: #4f46e5; color: #eef2ff; }}
     .lvl-3 {{ background: #be185d; color: #fdf2f8; }}
+    .peak-pill {{
+      display: inline-block; padding: 4px 12px; border-radius: 999px;
+      background: rgba(99,102,241,0.2); border: 1px solid #818cf8; color: #e0e7ff;
+      font-size: 13px; font-weight: 700;
+    }}
     .toolbar-row {{
       display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
       gap: 10px; margin-bottom: 12px;
     }}
-    .tabs, .layer-switch {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
+    .tabs {{ display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }}
     .tab-btn, .layer-btn {{
       background: var(--surface); color: var(--fg); border: 1px solid var(--border);
       padding: 7px 13px; border-radius: 8px; cursor: pointer; font-size: 13px; font-weight: 600;
@@ -109,16 +119,17 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     th {{ color: var(--muted); font-weight: 600; background: rgba(15,23,42,0.6); }}
     tr.active-row {{ background: rgba(56,189,248,0.12); }}
     .table-wrap {{ overflow-x: auto; }}
+    .num {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-variant-numeric: tabular-nums; }}
   </style>
 </head>
 <body>
 <div class="wrap">
   <header>
     <div>
-      <h1>❄️ Tokyo Snow Watch — GFS / JMA MSM 48時間天気図・降雪監視</h1>
+      <h1>❄️ Tokyo Snow Watch — GFS / JMA MSM 48時間天気図・積雪推定</h1>
       <div class="sub" id="gen-time"></div>
     </div>
-    <div id="consensus-badge"></div>
+    <div id="header-peak-pill"></div>
   </header>
 
   <div class="grid-cards" id="summary-cards"></div>
@@ -144,14 +155,14 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
     <button class="btn" id="prev-btn">◀ -3h</button>
     <input type="range" id="time-slider" min="0" max="0" value="0" />
     <button class="btn" id="next-btn">+3h ▶</button>
-    <button class="btn" id="peak-btn" style="display:none;">❄️ 降雪ピーク</button>
-    <span id="time-label" style="font-family:monospace; font-weight:700; min-width:165px; text-align:right;"></span>
+    <button class="btn" id="peak-btn" style="display:none;">❄️ 積雪ピーク</button>
+    <span id="time-label" class="num" style="font-weight:700; min-width:165px; text-align:right;"></span>
   </div>
 
   <div id="main-stage"></div>
 
   <div class="card" style="margin-top:18px;">
-    <div class="card-title">48時間ステップ別 降雪リスク評価テーブル（クリックで対象時刻へ移動）</div>
+    <div class="card-title">48時間ステップ別 降雪量・推定積雪深テーブル（行クリックで対象時刻へ移動）</div>
     <div class="table-wrap">
       <table>
         <thead>
@@ -159,11 +170,13 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
             <th>予報時刻 (JST)</th>
             <th>モデル</th>
             <th>リード</th>
-            <th>東京(大手町) 降水</th>
+            <th>東京 降水</th>
             <th>850T</th>
             <th>925T</th>
-            <th>23区メッシュ判定</th>
-            <th>東京都全域判定</th>
+            <th>3h降雪(都心)</th>
+            <th>推定積雪深(都心)</th>
+            <th>23区最大積雪</th>
+            <th>シグナル</th>
           </tr>
         </thead>
         <tbody id="step-tbody"></tbody>
@@ -172,8 +185,8 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
   </div>
 
   <footer style="margin-top:20px; padding-top:12px; border-top:1px solid var(--border); font-size:11.5px; color:var(--muted);">
-    <div>データ出典 / Attribution:</div>
-    <div>・気象庁 MSM データ: これらのデータは京都大学生存圏研究所が運営する生存圏データベースによって収集・配布されたものです（<a href="http://database.rish.kyoto-u.ac.jp" target="_blank" rel="noopener" style="color:var(--accent);">http://database.rish.kyoto-u.ac.jp</a>）。</div>
+    <div>※推定積雪深は数値予報メッシュの降水量・降雪継続時間・850T/925Tから雪比（SLR）・圧密・融解を近似した独自試算値です（気象庁公式の予想降雪量ではありません）。</div>
+    <div style="margin-top:4px;">・気象庁 MSM データ: これらのデータは京都大学生存圏研究所が運営する生存圏データベースによって収集・配布されたものです（<a href="http://database.rish.kyoto-u.ac.jp" target="_blank" rel="noopener" style="color:var(--accent);">http://database.rish.kyoto-u.ac.jp</a>）。</div>
     <div>・NOAA GFS (0.25°): NOAA Global Forecast System (NCEP) via AWS Registry of Open Data.</div>
   </footer>
 </div>
@@ -182,6 +195,7 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
 const REPORT = {report_json};
 
 function fmtJST(iso) {{
+  if (!iso) return '-';
   const d = new Date(iso);
   const jst = new Date(d.getTime() + 9 * 3600 * 1000);
   const mm = String(jst.getUTCMonth() + 1).padStart(2, '0');
@@ -191,42 +205,69 @@ function fmtJST(iso) {{
 }}
 
 function badgeHTML(lvl, label) {{
-  return `<span class="badge lvl-${{lvl}}">${{label}} (Lv.${{lvl}})</span>`;
+  return `<span class="badge lvl-${{lvl}}">${{label}}</span>`;
 }}
 
 document.getElementById('gen-time').textContent =
   `最終生成: ${{fmtJST(REPORT.generated_at_utc)}} (UTC: ${{REPORT.generated_at_utc}})`;
 
-const cons = REPORT.consensus || {{ max_any_level: 0, max_any_ja: 'データなし', max_consensus_level: 0, max_consensus_ja: 'データなし' }};
-document.getElementById('consensus-badge').innerHTML =
-  `総合最大リスク: ${{badgeHTML(cons.max_any_level, cons.max_any_ja)}}`;
+const models = REPORT.models || {{}};
+const ov = REPORT.snow_depth_overview || {{}};
+const ptOv = ov.tokyo_point || null;
+const wOv = ov.central_23wards || null;
+const aOv = ov.tokyo_all || null;
+
+if (ptOv) {{
+  document.getElementById('header-peak-pill').innerHTML =
+    `<span class="peak-pill">48hピーク推定総積雪（都心平均）: ${{ptOv.mean_peak_cm.toFixed(1)}} cm</span>`;
+}}
 
 const cardsEl = document.getElementById('summary-cards');
-const models = REPORT.models || {{}};
 const cardParts = [];
-for (const m of ['msm', 'gfs']) {{
-  const md = models[m];
-  if (!md) continue;
-  const label = m === 'msm' ? '気象庁 MSM (直近48h)' : 'NOAA GFS 0.25° (直近48h)';
+
+if (ptOv) {{
+  const gVal = ptOv.per_model && ptOv.per_model.gfs ? ptOv.per_model.gfs.peak_depth_cm.toFixed(1) : '-';
+  const mVal = ptOv.per_model && ptOv.per_model.msm ? ptOv.per_model.msm.peak_depth_cm.toFixed(1) : '-';
+  const wMax = wOv ? wOv.max_peak_cm.toFixed(1) : '-';
+  const aMax = aOv ? aOv.max_peak_cm.toFixed(1) : '-';
   cardParts.push(`
-    <div class="card">
-      <div class="card-title">${{label}}</div>
-      <div class="card-val">${{badgeHTML(md.peak_all_tokyo_level, md.peak_all_tokyo_ja)}}</div>
-      <div class="sub" style="margin-top:6px;">
-        初期値: ${{md.cycle_id}} (${{fmtJST(md.cycle_utc)}})<br/>
-        23区最大: ${{md.peak_wards_ja}} / ステップ数: ${{md.steps.length}}
+    <div class="card card-hero">
+      <div class="card-title">向こう48時間 ピーク時推定総積雪（2モデル統合・独自試算）</div>
+      <div class="card-val">${{ptOv.mean_peak_cm.toFixed(1)}}<span class="card-unit">cm（都心平均）</span></div>
+      <div class="sub" style="margin-top:6px; color:#cbd5e1;">
+        モデル幅: MSM <strong>${{mVal}}cm</strong> / GFS <strong>${{gVal}}cm</strong><br/>
+        23区メッシュ最大: <strong>${{wMax}}cm</strong> / 多摩含む全域最大: <strong>${{aMax}}cm</strong>
       </div>
     </div>
   `);
 }}
-const th = REPORT.thresholds || {{}};
+
+for (const m of ['msm', 'gfs']) {{
+  const md = models[m];
+  if (!md) continue;
+  const sd = (md.snow_depth_summary && md.snow_depth_summary.tokyo_point) || {{ peak_depth_cm: 0, peak_range_low_cm: 0, peak_range_high_cm: 0, snow_duration_hours: 0, peak_valid_utc: null }};
+  const sdW = (md.snow_depth_summary && md.snow_depth_summary.central_23wards) || {{ peak_depth_cm: 0 }};
+  const label = m === 'msm' ? '気象庁 MSM 48hピーク積雪' : 'NOAA GFS 48hピーク積雪';
+  const peakTimeStr = sd.peak_valid_utc ? fmtJST(sd.peak_valid_utc).replace(' JST', '') : '積雪なし';
+  cardParts.push(`
+    <div class="card">
+      <div class="card-title">${{label}}</div>
+      <div class="card-val">${{sd.peak_depth_cm.toFixed(1)}}<span class="card-unit">cm（目安 ${{sd.peak_range_low_cm.toFixed(0)}}〜${{sd.peak_range_high_cm.toFixed(0)}}cm）</span></div>
+      <div class="sub" style="margin-top:6px;">
+        ピーク時刻: <strong>${{peakTimeStr}}</strong> / 降雪時間: 約<strong>${{sd.snow_duration_hours}}時間</strong><br/>
+        23区最大: ${{sdW.peak_depth_cm.toFixed(1)}}cm / 初期値: ${{md.cycle_id}}
+      </div>
+    </div>
+  `);
+}}
+
 cardParts.push(`
   <div class="card">
-    <div class="card-title">降雪検知基準（関東標準）</div>
+    <div class="card-title">積雪推定ロジック（独自試算）</div>
     <div class="sub" style="margin-top:6px; color:var(--fg);">
-      Watch: 降水≥${{th.precip_watch_mmh}}mm/h & (850T≤${{th.watch_t850_c}}℃ or 925T≤${{th.watch_t925_c}}℃)<br/>
-      Snow: 降水≥${{th.precip_snow_mmh}}mm/h & 850T≤${{th.snow_t850_c}}℃ & 925T≤${{th.snow_t925_c}}℃<br/>
-      Heavy: 降水≥${{th.precip_heavy_mmh}}mm/h & 850T≤${{th.heavy_t850_c}}℃
+      ・雪割合: 925T(65%) + 850T(35%) 合成指標で雨/みぞれ/雪を連続判定<br/>
+      ・雪比(SLR): 気温に応じ 0.5〜1.5 cm/mm（湿雪〜乾雪）<br/>
+      ・圧密(-4%/3h)・高温/雨/地熱融解を3時間毎に積算しピーク深を算出
     </div>
   </div>
 `);
@@ -244,7 +285,7 @@ function findStep(modelName, validIso) {{
   return (md.steps || []).find(s => s.valid_utc === validIso) || null;
 }}
 
-// Auto-detect peak snowfall index so users immediately see the most critical time step
+// Auto-focus peak snowfall/depth time step on initial load
 let peakIdx = 0;
 let bestScore = -1;
 timeline.forEach((iso, idx) => {{
@@ -252,10 +293,10 @@ timeline.forEach((iso, idx) => {{
   for (const m of ['msm', 'gfs']) {{
     const s = findStep(m, iso);
     if (s) {{
-      score += s.central_23wards.max_level * 10 + s.tokyo_all.max_level * 4 + Math.min(3, s.tokyo_point.precip_mmh);
+      score += (s.tokyo_point.new_snow_cm || 0) * 5 + (s.tokyo_point.snow_depth_cm || 0) * 0.5 + s.central_23wards.max_level * 4;
     }}
   }}
-  if (score > bestScore && score >= 4) {{
+  if (score > bestScore && score >= 1) {{
     bestScore = score;
     peakIdx = idx;
   }}
@@ -263,12 +304,12 @@ timeline.forEach((iso, idx) => {{
 
 let currentMode = 'split';
 let currentLayer = 't850';
-let currentIdx = bestScore >= 4 ? peakIdx : 0;
+let currentIdx = bestScore >= 1 ? peakIdx : 0;
 let playTimer = null;
 
 const slider = document.getElementById('time-slider');
 slider.max = Math.max(0, timeline.length - 1);
-if (bestScore >= 4) {{
+if (bestScore >= 1) {{
   const peakBtn = document.getElementById('peak-btn');
   peakBtn.style.display = 'inline-block';
   peakBtn.textContent = `❄️ 降雪ピーク (${{fmtJST(timeline[peakIdx]).replace(' JST', '')}})`;
@@ -318,13 +359,14 @@ function renderStage() {{
       return `<div class="card"><div class="card-title">${{title}}</div><p class="sub">対象時刻 (${{fmtJST(validIso)}}) のデータなし</p></div>`;
     }}
     const layerTag = currentLayer === 't850' ? '850T' : (currentLayer === 't925' ? '925T' : '850T+925T');
+    const depth = (s.tokyo_point.snow_depth_cm || 0).toFixed(1);
+    const addCm = (s.tokyo_point.new_snow_cm || 0).toFixed(1);
     return `
       <div class="map-box">
         <img src="${{imgSrc}}" alt="${{title}} ${{layerTag}} ${{validIso}}" />
         <div class="map-meta">
           <span><strong>${{title}}</strong> (${{md.cycle_id}}, +${{s.lead_hours}}h / ${{layerTag}})</span>
-          <span>東京: 降水 ${{s.tokyo_point.precip_mmh}}mm/h / 850T ${{s.tokyo_point.t850_c}}℃ / 925T ${{s.tokyo_point.t925_c}}℃</span>
-          <span>${{badgeHTML(s.tokyo_all.max_level, s.tokyo_all.max_level_ja)}}</span>
+          <span class="num">推定積雪: <strong style="color:#f472b6;">${{depth}}cm</strong> (+${{addCm}}cm) | 降水 ${{s.tokyo_point.precip_mmh}}mm/h / 850T ${{s.tokyo_point.t850_c}}℃ / 925T ${{s.tokyo_point.t925_c}}℃</span>
         </div>
       </div>
     `;
@@ -336,6 +378,12 @@ function renderStage() {{
 
 function renderTable(activeIso) {{
   const tbody = document.getElementById('step-tbody');
+  const peakDepthByModel = {{}};
+  for (const m of ['msm', 'gfs']) {{
+    const sd = models[m] && models[m].snow_depth_summary && models[m].snow_depth_summary.tokyo_point;
+    peakDepthByModel[m] = sd ? sd.peak_depth_cm : -1;
+  }}
+
   const rows = [];
   for (let i = 0; i < timeline.length; i++) {{
     const iso = timeline[i];
@@ -343,16 +391,22 @@ function renderTable(activeIso) {{
       const s = findStep(m, iso);
       if (!s) continue;
       const cls = iso === activeIso ? 'active-row' : '';
+      const dPt = s.tokyo_point.snow_depth_cm || 0;
+      const addPt = s.tokyo_point.new_snow_cm || 0;
+      const dW = s.central_23wards.snow_depth_cm || 0;
+      const isPeak = dPt > 0 && dPt === peakDepthByModel[m];
       rows.push(`
         <tr class="${{cls}}" style="cursor:pointer" onclick="jumpTo(${{i}})">
-          <td>${{fmtJST(iso)}}</td>
+          <td class="num">${{fmtJST(iso)}}</td>
           <td><strong>${{m.toUpperCase()}}</strong></td>
-          <td>+${{s.lead_hours}}h</td>
-          <td>${{s.tokyo_point.precip_mmh.toFixed(1)}} mm/h</td>
-          <td>${{s.tokyo_point.t850_c.toFixed(1)}} ℃</td>
-          <td>${{s.tokyo_point.t925_c.toFixed(1)}} ℃</td>
+          <td class="num">+${{s.lead_hours}}h</td>
+          <td class="num">${{s.tokyo_point.precip_mmh.toFixed(1)}} mm/h</td>
+          <td class="num">${{s.tokyo_point.t850_c.toFixed(1)}} ℃</td>
+          <td class="num">${{s.tokyo_point.t925_c.toFixed(1)}} ℃</td>
+          <td class="num">${{addPt > 0 ? '+' + addPt.toFixed(1) + ' cm' : '-'}}</td>
+          <td class="num" style="${{isPeak ? 'color:#f472b6; font-weight:800;' : ''}}">${{dPt.toFixed(1)}} cm${{isPeak ? ' ★ピーク' : ''}}</td>
+          <td class="num">${{dW.toFixed(1)}} cm</td>
           <td>${{badgeHTML(s.central_23wards.max_level, s.central_23wards.max_level_ja)}}</td>
-          <td>${{badgeHTML(s.tokyo_all.max_level, s.tokyo_all.max_level_ja)}}</td>
         </tr>
       `);
     }}
@@ -415,7 +469,6 @@ document.getElementById('play-btn').addEventListener('click', () => {{
   }}
 }});
 
-// Keyboard shortcuts: 1=850T, 2=925T, 3=Both, Left/Right=-3h/+3h
 document.addEventListener('keydown', e => {{
   if (e.target && ['INPUT', 'TEXTAREA'].includes(e.target.tagName)) return;
   if (e.key === '1') setLayer('t850');

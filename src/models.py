@@ -19,9 +19,9 @@ class SnowLevel(IntEnum):
     def label_ja(self) -> str:
         return {
             SnowLevel.NONE: "降雪なし",
-            SnowLevel.WATCH: "みぞれ・降雪の可能性",
-            SnowLevel.SNOW: "降雪予想",
-            SnowLevel.HEAVY_SNOW: "大雪警戒",
+            SnowLevel.WATCH: "みぞれ・雪混じり",
+            SnowLevel.SNOW: "降雪シグナル",
+            SnowLevel.HEAVY_SNOW: "まとまった降雪",
         }[self]
 
     @property
@@ -85,6 +85,13 @@ class MeshStepEvaluation:
     all_tokyo_min_t925_c: float
     all_tokyo_max_level: SnowLevel
     all_tokyo_snow_grid_ratio: float
+    # Snowpack depth estimates (cm)
+    tokyo_snow_fraction: float = 0.0
+    tokyo_new_snow_cm: float = 0.0
+    tokyo_snow_depth_cm: float = 0.0
+    wards_new_snow_cm: float = 0.0
+    wards_snow_depth_cm: float = 0.0
+    all_tokyo_snow_depth_cm: float = 0.0
     # Metadata
     spliced_from_cycle: str | None = None
     reason: str = ""
@@ -102,6 +109,9 @@ class MeshStepEvaluation:
                 "level": int(self.tokyo_level),
                 "level_name": self.tokyo_level.name,
                 "level_ja": self.tokyo_level.label_ja,
+                "snow_fraction": round(self.tokyo_snow_fraction, 2),
+                "new_snow_cm": round(self.tokyo_new_snow_cm, 2),
+                "snow_depth_cm": round(self.tokyo_snow_depth_cm, 1),
             },
             "central_23wards": {
                 "max_precip_mmh": round(self.wards_max_precip_mmh, 2),
@@ -111,6 +121,8 @@ class MeshStepEvaluation:
                 "max_level_name": self.wards_max_level.name,
                 "max_level_ja": self.wards_max_level.label_ja,
                 "snow_grid_ratio": round(self.wards_snow_grid_ratio, 3),
+                "new_snow_cm": round(self.wards_new_snow_cm, 2),
+                "snow_depth_cm": round(self.wards_snow_depth_cm, 1),
             },
             "tokyo_all": {
                 "max_precip_mmh": round(self.all_tokyo_max_precip_mmh, 2),
@@ -120,6 +132,7 @@ class MeshStepEvaluation:
                 "max_level_name": self.all_tokyo_max_level.name,
                 "max_level_ja": self.all_tokyo_max_level.label_ja,
                 "snow_grid_ratio": round(self.all_tokyo_snow_grid_ratio, 3),
+                "snow_depth_cm": round(self.all_tokyo_snow_depth_cm, 1),
             },
             "spliced_from_cycle": self.spliced_from_cycle,
             "reason": self.reason,
@@ -137,6 +150,7 @@ class ModelSummary:
     steps: list[MeshStepEvaluation] = field(default_factory=list)
     gif_path: str | None = None
     meteogram_path: str | None = None
+    snow_depth_summary: dict[str, Any] = field(default_factory=dict)
 
     @property
     def cycle_id(self) -> str:
@@ -184,6 +198,7 @@ class ModelSummary:
             "peak_all_tokyo_ja": self.peak_all_tokyo_level.label_ja,
             "snow_valid_times_wards": snow_steps_wards,
             "snow_valid_times_all": snow_steps_all,
+            "snow_depth_summary": self.snow_depth_summary,
             "gif_path": self.gif_path,
             "meteogram_path": self.meteogram_path,
             "steps": [s.to_dict() for s in self.steps],
