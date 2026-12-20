@@ -206,10 +206,12 @@ def evaluate_slice(slc: GridSlice, cfg: dict[str, Any]) -> MeshStepEvaluation:
     pt_rh925 = _interp_opt(slc.rh925_pct, prefer_precip_grid=False)
     pt_u10 = _interp_opt(slc.u10_ms, prefer_precip_grid=True)
     pt_v10 = _interp_opt(slc.v10_ms, prefer_precip_grid=True)
-    pt_t2m = _interp_opt(slc.t2m_c)
-    pt_tmax = _interp_opt(slc.tmax_c)
-    pt_tmin = _interp_opt(slc.tmin_c)
-    pt_tcdc = _interp_opt(slc.tcdc_pct)
+    pt_t2m = _interp_opt(slc.t2m_c, prefer_precip_grid=True)
+    pt_tmax = _interp_opt(slc.tmax_c, prefer_precip_grid=True)
+    pt_tmin = _interp_opt(slc.tmin_c, prefer_precip_grid=True)
+    pt_tcdc = _interp_opt(slc.tcdc_pct, prefer_precip_grid=True)
+    pt_rh2m = _interp_opt(slc.rh2m_pct, prefer_precip_grid=True)
+    pt_prmsl = _interp_opt(slc.prmsl_hpa, prefer_precip_grid=True)
 
     wards_box = cfg["tokyo_mesh"]["central_23wards"]
     all_box = cfg["tokyo_mesh"]["tokyo_all"]
@@ -271,6 +273,8 @@ def evaluate_slice(slc: GridSlice, cfg: dict[str, Any]) -> MeshStepEvaluation:
         tokyo_tmax_c=pt_tmax,
         tokyo_tmin_c=pt_tmin,
         tokyo_tcdc_pct=pt_tcdc,
+        tokyo_rh2m_pct=pt_rh2m,
+        tokyo_prmsl_hpa=pt_prmsl,
         spliced_from_cycle=slc.spliced_from_cycle,
         reason="; ".join(reasons),
     )
@@ -366,10 +370,12 @@ def extract_point_steps(slices: list[GridSlice], lat: float, lon: float) -> list
         rh9 = _interp(slc.rh925_pct)
         u10 = _interp(slc.u10_ms, prefer_precip=True)
         v10 = _interp(slc.v10_ms, prefer_precip=True)
-        t2m = _interp(slc.t2m_c)
-        tmax = _interp(slc.tmax_c)
-        tmin = _interp(slc.tmin_c)
-        tcdc = _interp(slc.tcdc_pct)
+        t2m = _interp(slc.t2m_c, prefer_precip=True)
+        tmax = _interp(slc.tmax_c, prefer_precip=True)
+        tmin = _interp(slc.tmin_c, prefer_precip=True)
+        tcdc = _interp(slc.tcdc_pct, prefer_precip=True)
+        rh2m = _interp(slc.rh2m_pct, prefer_precip=True)
+        prmsl = _interp(slc.prmsl_hpa, prefer_precip=True)
         if rh9 is not None:
             row["rh925_pct"] = round(rh9, 1)
         if u10 is not None:
@@ -384,6 +390,10 @@ def extract_point_steps(slices: list[GridSlice], lat: float, lon: float) -> list
             row["tmin_c"] = round(tmin, 1)
         if tcdc is not None:
             row["tcdc_pct"] = round(tcdc, 1)
+        if rh2m is not None:
+            row["rh2m_pct"] = round(rh2m, 1)
+        if prmsl is not None:
+            row["prmsl_hpa"] = round(prmsl, 1)
         out.append(row)
 
     return out

@@ -54,11 +54,13 @@ class GridSlice:
     rh925_pct: np.ndarray | None = None
     u10_ms: np.ndarray | None = None
     v10_ms: np.ndarray | None = None
-    # Optional surface fields (for GFS 7-day forecast: T2m/Tmax/Tmin/Cloud)
+    # Optional surface fields (raw Lsurf/surface forecast display only; NOT used in snow depth)
     t2m_c: np.ndarray | None = None
     tmax_c: np.ndarray | None = None
     tmin_c: np.ndarray | None = None
     tcdc_pct: np.ndarray | None = None
+    rh2m_pct: np.ndarray | None = None
+    prmsl_hpa: np.ndarray | None = None
     # Optional extra fields
     spliced_from_cycle: str | None = None
     precip_note: str = ""
@@ -106,11 +108,13 @@ class MeshStepEvaluation:
     tokyo_rh925_pct: float | None = None
     tokyo_u10_ms: float | None = None
     tokyo_v10_ms: float | None = None
-    # Optional surface forecast fields at Tokyo point (for 7-day forecast display only; NOT used in snow depth)
+    # Optional surface forecast fields at Tokyo point (for display/raw JSON only; NOT used in snow depth)
     tokyo_t2m_c: float | None = None
     tokyo_tmax_c: float | None = None
     tokyo_tmin_c: float | None = None
     tokyo_tcdc_pct: float | None = None
+    tokyo_rh2m_pct: float | None = None
+    tokyo_prmsl_hpa: float | None = None
     # Metadata
     spliced_from_cycle: str | None = None
     reason: str = ""
@@ -143,6 +147,10 @@ class MeshStepEvaluation:
             pt_dict["tmin_c"] = round(self.tokyo_tmin_c, 1)
         if self.tokyo_tcdc_pct is not None:
             pt_dict["tcdc_pct"] = round(self.tokyo_tcdc_pct, 1)
+        if self.tokyo_rh2m_pct is not None:
+            pt_dict["rh2m_pct"] = round(self.tokyo_rh2m_pct, 1)
+        if self.tokyo_prmsl_hpa is not None:
+            pt_dict["prmsl_hpa"] = round(self.tokyo_prmsl_hpa, 1)
         return {
             "valid_utc": self.valid_utc.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%MZ"),
             "lead_hours": self.lead_hours,

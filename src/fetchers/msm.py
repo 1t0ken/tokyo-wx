@@ -137,6 +137,10 @@ def _download_and_parse_msm_file(
         "r1h": {},    # end_hr (int)  -> 2D mm (1h accumulation)
         "u10": {},    # step_hr (int) -> 2D m/s
         "v10": {},    # step_hr (int) -> 2D m/s
+        "t2m": {},    # step_hr (int) -> 2D °C
+        "rh2m": {},   # step_hr (int) -> 2D %
+        "prmsl": {},  # step_hr (int) -> 2D hPa
+        "tcdc": {},   # step_hr (int) -> 2D % (total cloud cover)
     }
 
     with tempfile.NamedTemporaryFile(suffix=".grib2") as tmp:
@@ -178,6 +182,19 @@ def _download_and_parse_msm_file(
                         elif lvl_type == "heightAboveGround" and lvl == 10 and pcat == 2 and pnum == 3:
                             want_kind = "v10"
                             step_key = int(step_str.split("-")[-1])
+                        elif lvl_type == "heightAboveGround" and lvl == 2 and pcat == 0 and pnum == 0:
+                            want_kind = "t2m"
+                            step_key = int(step_str.split("-")[-1])
+                        elif lvl_type == "heightAboveGround" and lvl == 2 and pcat == 1 and pnum == 1:
+                            want_kind = "rh2m"
+                            step_key = int(step_str.split("-")[-1])
+                        elif lvl_type == "meanSea" and pcat == 3 and pnum == 1:
+                            want_kind = "prmsl"
+                            step_key = int(step_str.split("-")[-1])
+                        elif lvl_type == "surface" and pcat == 6 and pnum == 1:
+                            # Total cloud cover (shortName is "unknown" in ecCodes for JMA MSM)
+                            want_kind = "tcdc"
+                            step_key = int(step_str.split("-")[-1])
 
                     if want_kind is not None and step_key is not None:
                         ni = int(eccodes.codes_get(gid, "Ni"))
@@ -205,10 +222,12 @@ def _download_and_parse_msm_file(
                             result["lats"] = lats[lat_mask].copy()
                             result["lons"] = lons[lon_mask].copy()
 
-                        if want_kind in ("t850", "t925"):
+                        if want_kind in ("t850", "t925", "t2m"):
                             result[want_kind][step_key] = (crop - 273.15).astype(np.float32)
-                        elif want_kind == "rh925":
-                            result["rh925"][step_key] = np.clip(crop, 0.0, 100.0).astype(np.float32)
+                        elif want_kind in ("rh925", "rh2m", "tcdc"):
+                            result[want_kind][step_key] = np.clip(crop, 0.0, 100.0).astype(np.float32)
+                        elif want_kind == "prmsl":
+                            result["prmsl"][step_key] = (crop / 100.0).astype(np.float32)
                         elif want_kind == "r1h":
                             result["r1h"][step_key] = np.maximum(0.0, crop).astype(np.float32)
                         else:
@@ -245,6 +264,10 @@ def _fetch_single_msm_run(
         "r1h": {},
         "u10": {},
         "v10": {},
+        "t2m": {},
+        "rh2m": {},
+        "prmsl": {},
+        "tcdc": {},
     }
 
     # Keep concurrency polite (3 workers) for Kyoto University academic archive
@@ -270,6 +293,10 @@ def _fetch_single_msm_run(
                 merged["r1h"].update(res["r1h"])
                 merged["u10"].update(res["u10"])
                 merged["v10"].update(res["v10"])
+                merged["t2m"].update(res["t2m"])
+                merged["rh2m"].update(res["rh2m"])
+                merged["prmsl"].update(res["prmsl"])
+                merged["tcdc"].update(res["tcdc"])
 
     return merged
 
@@ -312,7 +339,7 @@ def fetch_msm_slices(
     cycle_id = cycle_utc.strftime("%Y%m%d_%H%MZ")
     splice_tag = f"_sp_{splice_cycle_utc.strftime('%H%MZ')}" if splice_cycle_utc else ""
     cache_dir = Path(cfg["paths"]["data_dir"]) / "cache" / "msm"
-    cache_file = cache_dir / f"{cycle_id}{splice_tag}_h{horizon}_v4.npz"
+    cache_file = cache_dir / f"{cycle_id}{splice_tag}_h{horizon}_v5.npz"
 
     if use_cache and cache_file.exists():
         logger.info("Loading cached MSM slices from %s", cache_file)
@@ -363,6 +390,10 @@ def fetch_msm_slices(
                     rh925_pct=primary["rh925"].get(fhr),
                     u10_ms=primary["u10"].get(fhr),
                     v10_ms=primary["v10"].get(fhr),
+                    t2m_c=primary["t2m"].get(fhr),
+                    tcdc_pct=primary["tcdc"].get(fhr),
+                    rh2m_pct=primary["rh2m"].get(fhr),
+                    prmsl_hpa=primary["prmsl"].get(fhr),
                     spliced_from_cycle=None,
                     precip_note=note,
                 )
@@ -388,6 +419,10 @@ def fetch_msm_slices(
                         rh925_pct=spliced_data["rh925"].get(sp_fhr),
                         u10_ms=spliced_data["u10"].get(sp_fhr),
                         v10_ms=spliced_data["v10"].get(sp_fhr),
+                        t2m_c=spliced_data["t2m"].get(sp_fhr),
+                        tcdc_pct=spliced_data["tcdc"].get(sp_fhr),
+                        rh2m_pct=spliced_data["rh2m"].get(sp_fhr),
+                        prmsl_hpa=spliced_data["prmsl"].get(sp_fhr),
                         spliced_from_cycle=sp_cycle_id,
                         precip_note=f"spliced {sp_cycle_id} +{sp_fhr}h ({note})",
                     )
@@ -464,6 +499,10 @@ def _save_cached_msm(
         rh925=np.stack([s.rh925_pct if s.rh925_pct is not None else nan_temp for s in slices], axis=0),
         u10=np.stack([s.u10_ms if s.u10_ms is not None else nan_surf for s in slices], axis=0),
         v10=np.stack([s.v10_ms if s.v10_ms is not None else nan_surf for s in slices], axis=0),
+        t2m=np.stack([s.t2m_c if s.t2m_c is not None else nan_surf for s in slices], axis=0),
+        tcdc=np.stack([s.tcdc_pct if s.tcdc_pct is not None else nan_surf for s in slices], axis=0),
+        rh2m=np.stack([s.rh2m_pct if s.rh2m_pct is not None else nan_surf for s in slices], axis=0),
+        prmsl=np.stack([s.prmsl_hpa if s.prmsl_hpa is not None else nan_surf for s in slices], axis=0),
         hourly_keys=np.array(h_keys, dtype=object),
         hourly_vals=h_vals,
         point_hourly_json=np.array([json.dumps(point_hourly)], dtype=object),
@@ -477,6 +516,7 @@ def _load_cached_msm(cache_file: Path, cycle_utc: datetime) -> list[GridSlice]:
     t_lats, t_lons = z["temp_lats"], z["temp_lons"]
     spliced_arr = z["spliced"]
     has_mw = "rh925" in z
+    has_surf = "t2m" in z and "tcdc" in z and "rh2m" in z and "prmsl" in z
     slices: list[GridSlice] = []
     for idx, fhr in enumerate(z["lead_hours"]):
         fhr_int = int(fhr)
@@ -484,6 +524,10 @@ def _load_cached_msm(cache_file: Path, cycle_utc: datetime) -> list[GridSlice]:
         rh925 = z["rh925"][idx] if has_mw and not np.all(np.isnan(z["rh925"][idx])) else None
         u10 = z["u10"][idx] if has_mw and not np.all(np.isnan(z["u10"][idx])) else None
         v10 = z["v10"][idx] if has_mw and not np.all(np.isnan(z["v10"][idx])) else None
+        t2m = z["t2m"][idx] if has_surf and not np.all(np.isnan(z["t2m"][idx])) else None
+        tcdc = z["tcdc"][idx] if has_surf and not np.all(np.isnan(z["tcdc"][idx])) else None
+        rh2m = z["rh2m"][idx] if has_surf and not np.all(np.isnan(z["rh2m"][idx])) else None
+        prmsl = z["prmsl"][idx] if has_surf and not np.all(np.isnan(z["prmsl"][idx])) else None
         slices.append(
             GridSlice(
                 model="msm",
@@ -500,6 +544,10 @@ def _load_cached_msm(cache_file: Path, cycle_utc: datetime) -> list[GridSlice]:
                 rh925_pct=rh925,
                 u10_ms=u10,
                 v10_ms=v10,
+                t2m_c=t2m,
+                tcdc_pct=tcdc,
+                rh2m_pct=rh2m,
+                prmsl_hpa=prmsl,
                 spliced_from_cycle=sp,
                 precip_note="cached MSM 3h mean (mm/h)",
             )
