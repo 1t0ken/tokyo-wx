@@ -327,7 +327,7 @@ def run_pipeline(
 
     report = {
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "project_name": cfg.get("project_name", "Tokyo Snow Watch"),
+        "project_name": cfg.get("project_name", "tokyo-wx"),
         "forecast_config": cfg.get("forecast", {}),
         "thresholds": cfg["snow_detection"],
         "snow_depth_model": cfg.get("snow_depth_model", {}),

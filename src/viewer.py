@@ -59,7 +59,7 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>❄️</text></svg>" />
-  <title>Tokyo Snow Watch</title>
+  <title>tokyo-wx</title>
   <style>
     :root {{
       --bg: #0b1120;
@@ -212,7 +212,7 @@ def build_dashboard_html(report: dict[str, Any], out_html: str | Path) -> Path:
 <body>
 <div class="wrap">
   <div class="topbar">
-    <h1>❄️ Tokyo Snow Watch</h1>
+    <h1>tokyo-wx</h1>
     <div class="topbar-right">
       <div class="seg" id="loc-seg"></div>
       <div class="updated" id="updated-at"></div>

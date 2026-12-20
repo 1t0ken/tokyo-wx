@@ -1,4 +1,4 @@
-name: Tokyo Snow Watch (GFS + MSM)
+name: tokyo-wx (JMA MSM + NOAA GFS)
 
 on:
   push:
@@ -21,7 +21,7 @@ permissions:
   id-token: write
 
 concurrency:
-  group: "tokyo-snow-watch-pages"
+  group: "tokyo-wx-pages"
   cancel-in-progress: false
 
 jobs:
@@ -57,7 +57,7 @@ jobs:
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
-      - name: Check GFS & MSM updates and detect snowfall
+      - name: Fetch GFS & MSM updates and rebuild dashboard/JSON
         id: run
         env:
           SNOW_WATCH_WEBHOOK_URL: ${{ secrets.SNOW_WATCH_WEBHOOK_URL }}
@@ -78,7 +78,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: tokyo-snow-watch-output
+          name: tokyo-wx-output
           path: |
             output/
             data/state.json

@@ -1,5 +1,5 @@
-# Tokyo Snow Watch Configuration
-project_name: "Tokyo Snow Watch (GFS + JMA MSM)"
+# tokyo-wx Configuration
+project_name: "tokyo-wx (JMA MSM + NOAA GFS)"
 
 # Geographic configuration
 map_region:

@@ -40,7 +40,7 @@ def format_alert_message(
     horizon_label = "向こう1週間（168時間）" if max_lead >= 120 else f"向こう{max_lead}時間"
 
     lines = [
-        f"❄️ [Tokyo Snow Watch] {model_upper} 更新検知 ({transition})",
+        f"❄️ [tokyo-wx] {model_upper} 更新検知 ({transition})",
         f"初期時刻: {summary.cycle_id} ({cycle_jst})",
         f"{horizon_label} ピーク時推定総積雪（850T/925T高度差補正）: 都心 {pt_peak:.1f} cm（低温ブレ上限 {pt_cold:.1f} cm / 降雪約{pt_dur}時間） | 23区最大 {w_peak:.1f} cm",
     ]
