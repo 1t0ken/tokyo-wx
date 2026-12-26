@@ -549,12 +549,12 @@ function drawHourlyChart() {{
     }}
   }}
 
-  // Row label for estimated surface temperature on far left
+  // Row label for MSM bias-corrected surface temperature on far left
   ctx.font = '9.5px sans-serif';
   ctx.fillStyle = '#64748b';
   ctx.textAlign = 'right';
   ctx.textBaseline = 'top';
-  ctx.fillText('推定', pad.left - 6, pad.top + ch + 20);
+  ctx.fillText('補正', pad.left - 6, pad.top + ch + 20);
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
@@ -574,10 +574,11 @@ function drawHourlyChart() {{
       ctx.fillStyle = '#94a3b8';
       ctx.fillText(`${{String(hr).padStart(2, '0')}}h`, cx, pad.top + ch + 5);
 
-      if (hours[i].t_sfc_c != null) {{
-        const ts = Number(hours[i].t_sfc_c);
+      const dispT = hours[i].t2m_est_c != null ? hours[i].t2m_est_c : hours[i].t_sfc_c;
+      if (dispT != null) {{
+        const ts = Number(dispT);
         ctx.font = '600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace';
-        ctx.fillStyle = ts <= 0.2 ? '#d8b4fe' : (ts <= 2.2 ? '#38bdf8' : '#cbd5e1');
+        ctx.fillStyle = ts <= 0.5 ? '#d8b4fe' : (ts <= 2.2 ? '#38bdf8' : '#cbd5e1');
         ctx.fillText(`${{ts.toFixed(1)}}℃`, cx, pad.top + ch + 19);
       }}
 
@@ -634,7 +635,18 @@ canvas.addEventListener('mousemove', e => {{
   const h = activeHours[idx];
   const ph = PHASE_JA[h.phase] || '';
   const pCol = PHASE_COLOR[h.phase] || '#94a3b8';
-  const tStr = h.t_sfc_c != null ? ` &nbsp;<span style="color:#cbd5e1;">推定 ${{Number(h.t_sfc_c).toFixed(1)}}℃</span>` : '';
+  let tStr = '';
+  if (h.t2m_est_c != null) {{
+    const rangeStr = (h.t2m_low_c != null && h.t2m_high_c != null)
+      ? ` <span style="color:#94a3b8;">(${{Number(h.t2m_low_c).toFixed(1)}}〜${{Number(h.t2m_high_c).toFixed(1)}}℃)</span>`
+      : '';
+    const phyStr = h.t_sfc_c != null
+      ? ` &nbsp;<span style="color:#64748b;">物理 ${{Number(h.t_sfc_c).toFixed(1)}}℃</span>`
+      : '';
+    tStr = ` &nbsp;<span style="color:#e2e8f0;">補正 ${{Number(h.t2m_est_c).toFixed(1)}}℃</span>${{rangeStr}}${{phyStr}}`;
+  }} else if (h.t_sfc_c != null) {{
+    tStr = ` &nbsp;<span style="color:#cbd5e1;">推定 ${{Number(h.t_sfc_c).toFixed(1)}}℃</span>`;
+  }}
   tip.innerHTML =
     `<strong>${{fmtMDHM(h.valid_utc)}}</strong> &nbsp;` +
     `<span style="color:${{pCol}}; font-weight:700;">${{h.precip_mm.toFixed(1)}}mm (${{ph}})</span> &nbsp;` +

@@ -133,6 +133,21 @@ snow_depth_model:
   ground_heat_t_sfc_c: 0.5
   ground_heat_melt_cm_per_h: 0.06
 
+# Empirical bias/spread (obs - MSM_T2m) from 14 Tokyo (47662) winter cold-precip events (2022-2026)
+t2m_calibration:
+  dry:     # p < 0.5 mm/h (n=71)
+    bias_c: 0.13
+    p10_c: -1.32
+    p90_c: 1.72
+  precip:  # 0.5 <= p < 2.0 mm/h (n=33)
+    bias_c: -0.16
+    p10_c: -1.15
+    p90_c: 0.76
+  heavy:   # p >= 2.0 mm/h (n=22)
+    bias_c: -0.42
+    p10_c: -1.63
+    p90_c: 0.58
+
 # Plotting appearance
 plotting:
   dpi: 115

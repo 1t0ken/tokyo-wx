@@ -479,12 +479,19 @@ def build_hourly_48h_series(
     msm_rh9_pts = [(s.valid_utc, float(s.tokyo_rh925_pct)) for s in msm_steps if s.tokyo_rh925_pct is not None]
     msm_u10_pts = [(s.valid_utc, float(s.tokyo_u10_ms)) for s in msm_steps if s.tokyo_u10_ms is not None]
     msm_v10_pts = [(s.valid_utc, float(s.tokyo_v10_ms)) for s in msm_steps if s.tokyo_v10_ms is not None]
+    msm_t2m_pts = [(s.valid_utc, float(s.tokyo_t2m_c)) for s in msm_steps if s.tokyo_t2m_c is not None]
 
     gfs_t850_pts = [(s.valid_utc, float(s.tokyo_t850_c)) for s in gfs_steps]
     gfs_t925_pts = [(s.valid_utc, float(s.tokyo_t925_c)) for s in gfs_steps]
     gfs_rh9_pts = [(s.valid_utc, float(s.tokyo_rh925_pct)) for s in gfs_steps if s.tokyo_rh925_pct is not None]
     gfs_u10_pts = [(s.valid_utc, float(s.tokyo_u10_ms)) for s in gfs_steps if s.tokyo_u10_ms is not None]
     gfs_v10_pts = [(s.valid_utc, float(s.tokyo_v10_ms)) for s in gfs_steps if s.tokyo_v10_ms is not None]
+    gfs_t2m_pts = [(s.valid_utc, float(s.tokyo_t2m_c)) for s in gfs_steps if s.tokyo_t2m_c is not None]
+
+    cal_cfg = cfg.get("t2m_calibration", {})
+    cal_dry = cal_cfg.get("dry", {"bias_c": 0.13, "p10_c": -1.32, "p90_c": 1.72})
+    cal_precip = cal_cfg.get("precip", {"bias_c": -0.16, "p10_c": -1.15, "p90_c": 0.76})
+    cal_heavy = cal_cfg.get("heavy", {"bias_c": -0.42, "p10_c": -1.63, "p90_c": 0.58})
 
     params = cfg.get("snow_depth_model", {})
     flat_lapse = float(lapse_c if lapse_c is not None else params.get("flatland_lapse_c", 3.60))
@@ -497,7 +504,7 @@ def build_hourly_48h_series(
             return m_val
         return g_val
 
-    raw_hours: list[tuple[int, datetime, float, float, float, float | None, float | None, float | None]] = []
+    raw_hours: list[tuple[int, datetime, float, float, float, float | None, float | None, float | None, float | None]] = []
     for h in range(1, horizon_h + 1):
         vt = base_utc + timedelta(hours=h)
         vt_iso = _iso_utc(vt)
@@ -527,13 +534,17 @@ def build_hourly_48h_series(
         rh9 = _blend_opt(_interp_scalar(vt, msm_rh9_pts), _interp_scalar(vt, gfs_rh9_pts))
         u10 = _blend_opt(_interp_scalar(vt, msm_u10_pts), _interp_scalar(vt, gfs_u10_pts))
         v10 = _blend_opt(_interp_scalar(vt, msm_v10_pts), _interp_scalar(vt, gfs_v10_pts))
+        # Prefer raw MSM T2m directly (matches backtest calibration); fall back to GFS T2m
+        m_t2m = _interp_scalar(vt, msm_t2m_pts) if msm_t2m_pts else None
+        g_t2m = _interp_scalar(vt, gfs_t2m_pts) if gfs_t2m_pts else None
+        t2m_raw = m_t2m if m_t2m is not None else g_t2m
 
-        raw_hours.append((h, vt, max(0.0, p), t8, t9, rh9, u10, v10))
+        raw_hours.append((h, vt, max(0.0, p), t8, t9, rh9, u10, v10, t2m_raw))
 
     if not raw_hours:
         return None
 
-    series_in = [(p, t8, t9, rh9, u10, v10) for _, _, p, t8, t9, rh9, u10, v10 in raw_hours]
+    series_in = [(p, t8, t9, rh9, u10, v10) for _, _, p, t8, t9, rh9, u10, v10, _ in raw_hours]
     dt_list = [1.0] * len(series_in)
     base_est, base_sum = simulate_snowpack_series(series_in, dt_list, params, lapse_c=flat_lapse)
     _, cold_sum = simulate_snowpack_series(series_in, dt_list, params, lapse_c=flat_lapse + cold_shift)
@@ -542,7 +553,7 @@ def build_hourly_48h_series(
 
     hours_out: list[dict[str, Any]] = []
     total_precip = 0.0
-    for idx, (h, vt, p, t8, t9, rh9, u10, v10) in enumerate(raw_hours):
+    for idx, (h, vt, p, t8, t9, rh9, u10, v10, t2m_raw) in enumerate(raw_hours):
         est = base_est[idx]
         total_precip += p
         if p < 0.05:
@@ -569,6 +580,16 @@ def build_hourly_48h_series(
         }
         if rh9 is not None:
             row_h["rh925_pct"] = round(rh9, 0)
+        if t2m_raw is not None:
+            regime = cal_heavy if p >= 2.0 else (cal_precip if p >= 0.5 else cal_dry)
+            bias_c = float(regime.get("bias_c", 0.0))
+            p10_c = float(regime.get("p10_c", -1.2))
+            p90_c = float(regime.get("p90_c", 0.8))
+            row_h["t2m_raw_c"] = round(t2m_raw, 1)
+            row_h["t2m_bias_c"] = round(bias_c, 2)
+            row_h["t2m_est_c"] = round(t2m_raw + bias_c, 1)
+            row_h["t2m_low_c"] = round(t2m_raw + p10_c, 1)
+            row_h["t2m_high_c"] = round(t2m_raw + p90_c, 1)
         hours_out.append(row_h)
 
     peak_idx = int(base_sum["peak_step_index"])
